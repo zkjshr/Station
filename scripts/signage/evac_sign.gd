@@ -45,11 +45,14 @@ func is_in_view_cone(observer_pos: Vector3, observer_forward: Vector3) -> bool:
 	# 双面可读(2026-08-14):正/背两面都能读;abs>0 仅排除与牌面垂直的正侧对方向
 	return abs(sign_forward.dot(-to_sign.normalized())) > 0.0
 
-## Full visibility: view cone + occlusion ray against walls (physics layer 1).
-func is_visible_from(observer_pos: Vector3, observer_forward: Vector3) -> bool:
-	if not is_in_view_cone(observer_pos, observer_forward):
-		return false
-	return has_clear_line_of_sight(observer_pos)
+func is_in_discovery_range(observer_pos: Vector3) -> bool:
+	var to_sign := _panel_world_pos() - observer_pos
+	to_sign.y = 0.0
+	var distance := to_sign.length()
+	return distance <= view_distance and distance >= 0.01
+
+func is_visible_from(observer_pos: Vector3, _observer_forward: Vector3) -> bool:
+	return is_in_discovery_range(observer_pos) and has_clear_line_of_sight(observer_pos)
 
 ## Occlusion only (no cone, no distance): is the panel in direct line of sight?
 ## 供发现/读牌遮挡检测用——读牌范围只看 10 m 圆(SIGN_COVERAGE_RADIUS),不看朝向。

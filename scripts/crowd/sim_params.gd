@@ -63,6 +63,7 @@ static var TIME_SCALE: float = 1.0
 ## `-- --max-episode-time S`(sim-秒):>0 时 done 判定用它且与 TIME_SCALE 解耦;
 ## =0(缺省)走 MAX_EPISODE_TIME × TIME_SCALE。
 static var MAX_EPISODE_TIME_OVERRIDE: float = 0.0
+static var EXIT_CLOSURE_ENABLED: bool = false
 
 static func effective_max_episode_time() -> float:
 	if MAX_EPISODE_TIME_OVERRIDE > 0.0:

@@ -42,6 +42,7 @@ var _rng := RandomNumberGenerator.new()
 # 2026-11-28 用户设定(网格热点):出生分量 kind="hot_block" 的当前回合块,按回合
 # 种子从热点区网格里取一个紧邻块作为唯一热点区,见 _hot_block_rect。
 var _hot_block_seed: int = 0
+var hot_block_override: int = -1
 ## 社会力原型（沙箱实验 2026-11-29）：开启时每个物理帧在行人自己的 _physics_process 之前统一积分。
 var _sfm: RefCounted = null
 var _hyb: RefCounted = null
@@ -439,6 +440,8 @@ func _hot_block_rect(component: Dictionary) -> Rect2:
 	var n_pos: int = (rows - brow + 1) * (cols - bcol + 1)
 	var idx: int = mini(int(fposmod(float(_hot_block_seed) * 0.61803398875, 1.0)
 			* float(n_pos)), n_pos - 1)
+	if hot_block_override >= 0:
+		idx = mini(hot_block_override, n_pos - 1)
 	var row0: int = floori(float(idx) / float(cols - bcol + 1))
 	var col0: int = idx % (cols - bcol + 1)
 	return Rect2(base.position.x + base.size.x * float(col0) / float(cols),
@@ -695,6 +698,47 @@ func _touches_queue(p: Pedestrian, eid: String) -> bool:
 			return true
 	return false
 
+func exit_waiting_count(exit_id: String, radius: float = 8.0) -> int:
+	if station_builder == null or not station_builder.exits.has(exit_id):
+		return 0
+	var marker: Marker3D = station_builder.exits[exit_id]
+	var count := 0
+	for p in get_children():
+		if not (p is Pedestrian) or p.is_queued_for_deletion() or p.is_queued:
+			continue
+		if p.target_exit_id != exit_id:
+			continue
+		var offset := Vector2(p.global_position.x - marker.global_position.x,
+			p.global_position.z - marker.global_position.z)
+		if offset.length() <= radius:
+			count += 1
+	return count
+
+var _closed_exits: Dictionary = {}
+
+func set_exit_closed(eid: String, closed: bool) -> void:
+	for m in get_tree().get_nodes_in_group("exit_zones"):
+		if m.get_meta("exit_id") != eid:
+			continue
+		if closed and not _closed_exits.has(eid):
+			_closed_exits[eid] = {"width": _exit_width(m),
+				"absorb_rate": m.get_meta("exit_absorb_rate", -1.0)}
+			m.set_meta("exit_width", 0.0)
+			m.set_meta("exit_absorb_rate", 0.0)
+			for p in get_children():
+				if p is Pedestrian and p.target_exit_id == eid:
+					p.on_exit_closed()
+			exit_queues[eid] = []
+		elif not closed and _closed_exits.has(eid):
+			var original: Dictionary = _closed_exits[eid]
+			m.set_meta("exit_width", original["width"])
+			if float(original["absorb_rate"]) >= 0.0:
+				m.set_meta("exit_absorb_rate", original["absorb_rate"])
+			elif m.has_meta("exit_absorb_rate"):
+				m.remove_meta("exit_absorb_rate")
+			_closed_exits.erase(eid)
+		return
+
 ## Reset for a fresh RL episode: clear pedestrians and counters, reseed.
 ## Pedestrian nodes are freed via queue_free (end of frame); counts are zeroed
 ## immediately so episode bookkeeping is correct on the same call.
@@ -702,6 +746,8 @@ func reset(p_seed: int) -> void:
 	for c in get_children():
 		if c is Pedestrian:
 			c.queue_free()
+	for eid in _closed_exits.keys():
+		set_exit_closed(str(eid), false)
 	evacuated_count = 0
 	alive_count = 0
 	evacuated_per_exit.clear()

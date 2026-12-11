@@ -33,6 +33,9 @@ var _agent_panel: PanelContainer
 var _list_sig: int = -1
 ## 自动最近出口模式(对照开关,默认关):开 = 出生即朝最近出口,跳过读牌。
 var _auto_nearest := false
+var _population_spin: SpinBox
+var _seed_spin: SpinBox
+var _hot_block_option: OptionButton
 
 
 func _ready() -> void:
@@ -65,6 +68,16 @@ func _autostart() -> void:
 	_respawn()
 
 
+func _apply_population() -> void:
+	if crowd_manager == null or _population_spin == null:
+		return
+	crowd_manager.max_pedestrians = int(_population_spin.value)
+	crowd_manager.spawn_total = int(_population_spin.value)
+	crowd_manager.seed = int(_seed_spin.value)
+	crowd_manager.hot_block_override = _hot_block_option.selected
+	_seed = crowd_manager.seed
+	_respawn()
+
 func _respawn() -> void:
 	if crowd_manager != null:
 		crowd_manager.reset(crowd_manager.seed)
@@ -78,6 +91,41 @@ func _build_ui() -> void:
 	add_child(panel)
 	var vb := VBoxContainer.new()
 	panel.add_child(vb)
+	var population_row := HBoxContainer.new()
+	vb.add_child(population_row)
+	var population_label := Label.new()
+	population_label.text = "人数"
+	population_row.add_child(population_label)
+	_population_spin = SpinBox.new()
+	_population_spin.min_value = 1
+	_population_spin.max_value = 10000
+	_population_spin.step = 1
+	_population_spin.value = crowd_manager.spawn_total
+	population_row.add_child(_population_spin)
+	var seed_label := Label.new()
+	seed_label.text = " seed"
+	population_row.add_child(seed_label)
+	_seed_spin = SpinBox.new()
+	_seed_spin.min_value = 0
+	_seed_spin.max_value = 1000000000
+	_seed_spin.step = 1
+	_seed_spin.value = crowd_manager.seed
+	population_row.add_child(_seed_spin)
+	var hot_label := Label.new()
+	hot_label.text = " HotZone"
+	population_row.add_child(hot_label)
+	_hot_block_option = OptionButton.new()
+	for index in range(8):
+		_hot_block_option.add_item("热点块 %d" % (index + 1), index)
+	var initial_block := crowd_manager.hot_block_override
+	if initial_block < 0:
+		initial_block = mini(int(fposmod(float(crowd_manager.seed) * 0.61803398875, 1.0) * 8.0), 7)
+	_hot_block_option.select(initial_block)
+	population_row.add_child(_hot_block_option)
+	var population_apply := Button.new()
+	population_apply.text = "应用人数/热点/种子"
+	population_apply.pressed.connect(_apply_population)
+	population_row.add_child(population_apply)
 	var hb := HBoxContainer.new()
 	vb.add_child(hb)
 	for spec in [["sn 静态最近", "sn"], ["sq 最短队列", "sq"], ["oracle 全知绕行", "oracle"]]:
@@ -402,10 +450,8 @@ func _refresh() -> void:
 	if _policy_label == null or crowd_manager == null:
 		return
 	_policy_label.text = "策略: %s" % (_policy_name if _policy_name != "" else "—")
-	var c := ""
-	if _center.size() == 2:
-		c = "(%.1f, %.1f)" % [_center[0], _center[1]]
-	_info_label.text = "seed: %d  热点: %s  sim_t: %.1fs" % [_seed, c, _sim_time()]
+	var hot_text: String = "块 %d" % (_hot_block_option.selected + 1) if _hot_block_option != null else ""
+	_info_label.text = "seed: %d  热点: %s  sim_t: %.1fs" % [crowd_manager.seed, hot_text, _sim_time()]
 	var total := crowd_manager.evacuated_count + crowd_manager.alive_count
 	var ratio := 0.0
 	if total > 0:
@@ -418,8 +464,9 @@ func _refresh() -> void:
 		var ids: Array = crowd_manager.station_builder.exits.keys()
 		ids.sort()
 		for eid in ids:
-			lines.append("%s 队列: %d" % [eid,
-				crowd_manager.exit_queues.get(eid, []).size()])
+			lines.append("%s FIFO队列: %d  8m待入队: %d" % [eid,
+				crowd_manager.exit_queues.get(eid, []).size(),
+				crowd_manager.exit_waiting_count(eid)])
 	_metrics_label.text = "\n".join(lines)
 
 

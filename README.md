@@ -19,7 +19,7 @@
   - 行人：`scenes/pedestrian.tscn`（有头 = Gobot 骨骼动画；无头自动切换 `pedestrian_capsule.tscn`）。
 - **默认演示行为**：有头启动默认进入**听牌模式**（应用 `sn 静态最近` 牌指向，`auto_nearest_exit = false`）；HUD 提供 `sn / sq / oracle` 三种牌策略、`自动最近出口`（对照开关）、`目的地连线`、`A*路径`。
 - **读牌规则**：
-  - 远处视锥（40 m / ±60°）发现牌 → 走近（APPROACH）→ 进入**半径 10 m 圆形读牌区**（`SIGN_COVERAGE_RADIUS = 10.0`，即读牌视距，不分朝向、无楔形）→ 读牌（GUIDED）。
+  - 40 m 圆形范围发现牌（不看行人朝向，保留遮挡检查）→ 走近（APPROACH）→ 进入**半径 10 m 圆形读牌区**（`SIGN_COVERAGE_RADIUS = 10.0`）→ 读牌（GUIDED）。
   - 每人最多接受 **3 次**牌指引（`SIGN_MAX_GUIDANCE = 3`）。
   - **服从率默认 100%**（`SIGN_COMPLIANCE_ENABLED = false`）；如需部分服从对照，设 `STATION_SIGN_COMPLIANCE=0.0~1.0`。
   - 环境变量 `STATION_SIGN_COVERAGE_RADIUS` / `STATION_SIGN_MAX_GUIDANCE` 可覆盖（`0` = 关闭读牌 / 不限次数）。
@@ -40,7 +40,7 @@
 - **旧读牌可视化与回退**：删除 20 m × ±30° 楔形 `ImmediateMesh`（`RangeWedge`）及 HUD“可见范围显示”开关、`_in_read_zone` 旧楔形分支、`SIGN_READ_DISTANCE` / `SIGN_DETECT_DISTANCE` / `SIGN_READ_HALF_ANGLE` / `SIGN_CONTROL_RADIUS` 常量。
 - **独立“视距读牌”开关**：删除 `SIGN_SIGHT_READ` / `STATION_SIGN_SIGHT` 及 `SEEK`/`APPROACH` 中的视距直读分支（10 m 圆即读牌视距，不再重复）。
 - **旧入队与出生回退**：删除 `STATION_QUEUE_STRIP=1` 门口条带回退、12 m 手描带兜底、`_chain_tail` 触碰链窗口、`circle_hot` / `rect_hot` / `trickle` 出生及 `dual_peak` 测试分布。
-- **已否决/其他章节功能**：删除运营模式（`TrainDispatch` / `ops_mode` / 乘车行为 / 时刻表 JSON）、中央集中调度（`CentralDispatcher` / `forced` / `dispatch` 臂）、出口中途关闭（RP6 `close_exit` / `on_exit_closed`）、Journey 旅客工具面（`scripts/journey/`、`PanoramaCapture`、LLM tool RPC）。
+- **已否决/其他章节功能**：删除运营模式（`TrainDispatch` / `ops_mode` / 乘车行为 / 时刻表 JSON）、中央集中调度（`CentralDispatcher` / `forced` / `dispatch` 臂）、Journey 旅客工具面（`scripts/journey/`、`PanoramaCapture`、LLM tool RPC）。出口关闭仅作为合作者接口的可选干预，默认关闭。
 - **世界模型与旧训练代码**：删除全部 `wm_*` / `cell_*` / `regional_*` / `person_*` / `train_*` / MARL（MAPPO/IPPO/QMIX）/ ch3 证据链 / 虹桥 / IFC 相关 Python 模块与工具（共 324 个文件），以及 GDScript 侧专供世界模型的 `observe_cells()` 网格通道。
 - **死代码与隐患修复**：
   - 移除 `station_train.tscn` 中未接相机的 `InputController` 节点及 `player.gd` / `orbital_camera.gd` / `camera_controller.tscn` 等残留；
@@ -48,6 +48,19 @@
   - 删除零引用的 `hongqiao_station_builder.gd` 与未用常量；
   - 修复 `detail_meta_adapter.gd` 中 `cm.call("_prepopulate", ...)` 被误缩进进 `if STATION_RVO_SIDE_BIAS == ""` 的问题；
   - 清除所有指向主仓库的硬编码绝对路径与旧 13 牌（`obs=341`）测试契约。
+
+## 合作者动态调度接口
+
+默认 500 人。有头 HUD 左上角可输入人数、seed 并选择 HotZone 热点块，点击“应用人数/热点/种子”重建；每个出口同时显示 FIFO 队列与 8 m 待入队人数。
+
+无世界模型的 Python 标准库客户端见 `docs/ch4_collaborator.md`：
+
+```bash
+PYTHONPATH=python python3 -m ch4_dispatch.example \
+  --policy least_queue --seed 42 --people 500 --hot-block 5 --time-scale 4
+```
+
+支持 `reset(seed, max_pedestrians, hot_block)`、命名调度状态、出口 ID 动态改牌、布局与回合配置，以及可选出口关闭/重开。
 
 ## 使用注意
 

@@ -803,6 +803,13 @@ func _exit_sample_point(m: Marker3D, rng: RandomNumberGenerator) -> Vector3:
 	var off := rng.randf_range(-w * 0.5, w * 0.5)
 	return m.global_position + (Vector3(off, 0, 0) if along_x else Vector3(0, 0, off))
 
+func on_exit_closed() -> void:
+	is_queued = false
+	target_exit_id = ""
+	_sign_state = SignState.SEEK
+	_approach_sign = null
+	_nav.target_position = global_position
+
 func _apply_exit(new_exit: String) -> void:
 	for m in get_tree().get_nodes_in_group("exit_zones"):
 		if m.get_meta("exit_id") == new_exit:
@@ -837,7 +844,7 @@ func _decision_interval() -> float:
 ## M-tier skips the occlusion raycast (perf): pure view-cone visibility.
 func _sign_visible(s: Node, eye: Vector3, forward: Vector3) -> bool:
 	if _tier == "m" and not SimParams.M_TIER_OCCLUSION_RAYCAST:
-		return s.is_in_view_cone(eye, forward)
+		return s.is_in_discovery_range(eye)
 	return s.is_visible_from(eye, forward)
 
 ## Deterministic sign decision: adopt the first visible sign whose target differs

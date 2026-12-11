@@ -16,6 +16,7 @@ func _ready() -> void:
 	SimParams.TIME_SCALE = _resolve_time_scale()
 	Engine.time_scale = SimParams.TIME_SCALE
 	SimParams.MAX_EPISODE_TIME_OVERRIDE = _resolve_max_episode_time()
+	SimParams.EXIT_CLOSURE_ENABLED = OS.get_cmdline_user_args().has("--exit-closure")
 	var port := _resolve_port()
 	var err := _server.listen(port)
 	if err != OK:
@@ -96,7 +97,7 @@ func _handle_line(peer: StreamPeerTCP, line: String) -> void:
 	match method:
 		"set_property", "set_transform":
 			_send(peer, {"id": id, "result": _scene_plane(method, params)})
-		"describe", "reset", "observe", "step", "diag", "stuck_scan":
+		"describe", "reset", "observe", "scheduling_state", "step", "close_exit", "diag", "stuck_scan":
 			_episode_plane(peer, id, method, params)
 		"ui_sync":
 			_send(peer, {"id": id, "result": _demo_hud_sync(params)})
@@ -296,8 +297,13 @@ func _episode_plane(peer: StreamPeerTCP, id: Variant, method: String, params: Di
 			return
 		"observe":
 			_send(peer, {"id": id, "result": ctrl.observe()})
+		"scheduling_state":
+			_send(peer, {"id": id, "result": ctrl.scheduling_state()})
+		"close_exit":
+			_send(peer, {"id": id, "result": ctrl.close_exit(
+				String(params.get("exit_id", "")), bool(params.get("open", false)))})
 		"reset":
-			_send(peer, {"id": id, "result": ctrl.request_reset(int(params.get("seed", 0)), int(params.get("max_pedestrians", -1)))})
+			_send(peer, {"id": id, "result": ctrl.request_reset(int(params.get("seed", 0)), int(params.get("max_pedestrians", -1)), int(params.get("hot_block", -1)))})
 		"step":
 			if _pending_peer != null:
 				_send(peer, {"id": id, "error": "an episode step is already in flight"})

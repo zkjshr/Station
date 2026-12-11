@@ -93,7 +93,7 @@ pedestrian_scene_m = ExtResource("9_ped_m")
 tier = "m"
 station_builder = NodePath("../StationBuilder")
 spawn_rate = 25.0
-spawn_total = 300
+spawn_total = 500
 
 [node name="EpisodeController" type="Node" parent="." unique_id=2143859273 node_paths=PackedStringArray("crowd_manager", "station_builder")]
 script = ExtResource("8_epc")

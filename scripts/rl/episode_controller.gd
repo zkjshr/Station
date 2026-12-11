@@ -50,7 +50,34 @@ func describe() -> Dictionary:
 func observe() -> Dictionary:
 	return {"obs": _observer.observe(_sim_time)}
 
-func request_reset(seed: int, max_pedestrians: int = -1) -> Dictionary:
+func scheduling_state() -> Dictionary:
+	var exits := {}
+	for marker in get_tree().get_nodes_in_group("exit_zones"):
+		var eid := String(marker.get_meta("exit_id"))
+		exits[eid] = {"queue": crowd_manager.exit_queues.get(eid, []).size(),
+			"waiting_nearby": crowd_manager.exit_waiting_count(eid),
+			"evacuated": int(crowd_manager.evacuated_per_exit.get(eid, 0)),
+			"width": float(marker.get_meta("exit_width", SimParams.EXIT_WIDTH_DEFAULT)),
+			"absorb_rate": float(marker.get_meta("exit_absorb_rate",
+				float(marker.get_meta("exit_width", SimParams.EXIT_WIDTH_DEFAULT)) * SimParams.SPECIFIC_FLOW))}
+	var signs := {}
+	for sign in get_tree().get_nodes_in_group("evac_signs"):
+		signs[String(sign.name)] = String(sign.target_exit)
+	return {"sim_time": _sim_time, "alive": crowd_manager.alive_count,
+		"evacuated": crowd_manager.evacuated_count,
+		"done": crowd_manager.alive_count == 0 or _sim_time >= SimParams.effective_max_episode_time(),
+		"exit_ids": _exit_ids(), "sign_ids": _sign_ids(), "exits": exits, "signs": signs}
+
+func close_exit(eid: String, reopen: bool = false) -> Dictionary:
+	if not SimParams.EXIT_CLOSURE_ENABLED:
+		return {"error": "exit closure disabled (relaunch with -- --exit-closure)"}
+	if not _episode_active:
+		return {"error": "no active episode; call reset first"}
+	crowd_manager.set_exit_closed(eid, not reopen)
+	return {"ok": true, "exit_id": eid, "closed": not reopen}
+
+func request_reset(seed: int, max_pedestrians: int = -1, hot_block: int = -1) -> Dictionary:
+	crowd_manager.hot_block_override = hot_block
 	if max_pedestrians > 0:
 		crowd_manager.max_pedestrians = max_pedestrians
 	crowd_manager.spawn_total = crowd_manager.max_pedestrians  # one cohort per episode
@@ -105,6 +132,7 @@ func _finish_step() -> void:
 		"imbalance": terms["imbalance"],
 		"avail": terms["avail"],
 		"sim_time": _sim_time,
+		"state": scheduling_state(),
 	})
 
 func _apply_actions(actions: Dictionary) -> void:
