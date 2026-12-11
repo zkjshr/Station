@@ -1,0 +1,15 @@
+{
+  "_description": "station_train.tscn 的 JSON 参数化覆盖样例。mesh 提供几何(墙/地板/障碍),本文件只覆盖实验参数。",
+  "exit_overrides": {
+    "disable": [],
+    "modify": []
+  },
+  "sign_overrides": {
+    "reassign": [],
+    "add": []
+  },
+  "spawn_override": {
+    "zones": [],
+    "hot_rect": null
+  }
+}

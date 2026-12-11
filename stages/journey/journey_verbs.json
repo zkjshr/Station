@@ -1,0 +1,8 @@
+{
+  "verbs": {
+    "pass_gate": { "classes": ["SecurityCheckpoint", "Gate"], "set_flags": { "security_cleared": true }, "result": "passed {id}" },
+    "check_in": { "classes": ["Gate"], "require": { "operational": true }, "require_fail": "gate not operational", "set_flags": { "checked_in": true }, "result": "checked in at {id}" },
+    "board": { "classes": ["BoardingPoint"], "set_flags": { "boarded": true }, "result": "boarded" },
+    "wait": { "anywhere": true, "result": "waited" }
+  }
+}

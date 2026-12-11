@@ -1,0 +1,241 @@
+{
+ "name": "station_train_mesh_v11_hot_block",
+ "source": "exported from station_train.tscn after 2026-11-28 sign rearrangement (11 signs; sign_14, sign_8 removed; sign_16, sign_12 moved)",
+ "spawn_mode": "burst",
+ "floor": {
+  "size": [
+   84.0,
+   135.0
+  ]
+ },
+ "exits": [
+  {
+   "id": "exit_s0",
+   "pos": [
+    -0.008,
+    -65.933
+   ],
+   "width": 38.765,
+   "door": [
+    -5.602,
+    5.586
+   ],
+   "zone_rect": [
+    -19.391,
+    -65.933,
+    19.375,
+    -63.933
+   ],
+   "axis": "x"
+  },
+  {
+   "id": "exit_e1",
+   "pos": [
+    39.804,
+    -0.656
+   ],
+   "width": 33.152,
+   "door": [
+    -5.974,
+    5.214
+   ],
+   "zone_rect": [
+    37.804,
+    -17.233,
+    39.804,
+    15.92
+   ],
+   "axis": "z"
+  },
+  {
+   "id": "exit_w2",
+   "pos": [
+    -39.82,
+    -0.656
+   ],
+   "width": 33.152,
+   "door": [
+    -5.974,
+    5.214
+   ],
+   "zone_rect": [
+    -39.82,
+    -17.233,
+    -37.82,
+    15.92
+   ],
+   "axis": "z"
+  },
+  {
+   "id": "exit_n3",
+   "pos": [
+    -0.008,
+    64.62
+   ],
+   "width": 38.765,
+   "door": [
+    -5.602,
+    5.586
+   ],
+   "zone_rect": [
+    -19.391,
+    62.62,
+    19.375,
+    64.62
+   ],
+   "axis": "x"
+  }
+ ],
+ "signs": [
+  {
+   "id": "sign_1",
+   "pos": [
+    18.39,
+    35.7186
+   ],
+   "yaw_deg": 0.0,
+   "target_exit": "exit_n3"
+  },
+  {
+   "id": "sign_3",
+   "pos": [
+    -18.39,
+    35.7186
+   ],
+   "yaw_deg": 0.0,
+   "target_exit": "exit_n3"
+  },
+  {
+   "id": "sign_4",
+   "pos": [
+    -18.39,
+    12.3636
+   ],
+   "yaw_deg": 0.0,
+   "target_exit": "exit_w2"
+  },
+  {
+   "id": "sign_5",
+   "pos": [
+    18.39,
+    12.3636
+   ],
+   "yaw_deg": 0.0,
+   "target_exit": "exit_e1"
+  },
+  {
+   "id": "sign_9",
+   "pos": [
+    18.39,
+    -10.7405
+   ],
+   "yaw_deg": 0.0,
+   "target_exit": "exit_e1"
+  },
+  {
+   "id": "sign_12",
+   "pos": [
+    -18.39,
+    -10.74
+   ],
+   "yaw_deg": 0.0,
+   "target_exit": "exit_w2"
+  },
+  {
+   "id": "sign_13",
+   "pos": [
+    18.39,
+    -34.0575
+   ],
+   "yaw_deg": 0.0,
+   "target_exit": "exit_s0"
+  },
+  {
+   "id": "sign_16",
+   "pos": [
+    -18.39,
+    -34.058
+   ],
+   "yaw_deg": 0.0,
+   "target_exit": "exit_s0"
+  },
+  {
+   "id": "sign_17",
+   "pos": [
+    0.0,
+    21.7836
+   ],
+   "yaw_deg": 0.0,
+   "target_exit": "exit_n3"
+  },
+  {
+   "id": "sign_18",
+   "pos": [
+    0.0,
+    0.6905
+   ],
+   "yaw_deg": 0.0,
+   "target_exit": "exit_w2"
+  },
+  {
+   "id": "sign_19",
+   "pos": [
+    0.0,
+    -22.3484
+   ],
+   "yaw_deg": 0.0,
+   "target_exit": "exit_s0"
+  }
+ ],
+ "_note": "几何来自 mesh 直驱; 11 块牌按 2026-11-28 场景重排导出. 出生分布 = 网格热点: 场景热点区切 5 行 × 3 列, 每回合按回合种子取一个紧邻的 2×2 块(共 8 个可选位置)作为唯一人流热点区, 60% 的人均匀落在块内, 40% 全域均匀. 引擎从场景 HotZone 自取范围; hot_block 键仅为审计记录.",
+ "spawn_override": {
+  "zones": [
+   {
+    "rect": [
+     -26.06753,
+     -53.13462,
+     26.06753,
+     53.13458
+    ],
+    "weight": 1.0
+   }
+  ],
+  "components": [
+   {
+    "kind": "hot_block",
+    "rows": 5,
+    "cols": 3,
+    "block_rows": 2,
+    "block_cols": 2,
+    "weight": 0.6
+   },
+   {
+    "kind": "rect",
+    "rect": [
+     -26.06753,
+     -53.13462,
+     26.06753,
+     53.13458
+    ],
+    "weight": 0.4
+   }
+  ]
+ },
+ "sign_coverage_radius_m": 10.0,
+ "sign_max_guidance": 3,
+ "hot_block": {
+  "rect": [
+   -27.681,
+   -52.645,
+   27.681,
+   52.645
+  ],
+  "rows": 5,
+  "cols": 3,
+  "block_rows": 2,
+  "block_cols": 2,
+  "rect_source": "场景 station_train.tscn 的 Station/HotZone/Box: BoxMesh 40×30 m × Box 缩放 (1.3307416, 3.5096898) × HotZone 缩放 1.0400507, 中心在原点"
+ },
+ "_exit_note": "2026-11-29: 出口位置改为引擎当前值(模型 2026-11-28 整体挪了 z+1.02 m、x-0.04 m 之后). width = 绿区全长(吸收速率按它算), door = 真门洞沿门线范围, zone_rect = 绿区(入队/overlap 区). 注意: 出口位置修正后, static_nearest 策略给 sign_18 算出的最近出口从 exit_w2 变成 exit_e1(两者只差 1.6 cm) —— 用这套布局文件跑, 人群行为会与之前所有实验不同; 要保持旧行为就继续用 layouts_v11.",
+ "_geom_source": "runs/collection_sight/geom/scene_geom_20261129.json (引擎导出)"
+}

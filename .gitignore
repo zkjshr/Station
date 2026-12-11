@@ -1,0 +1,16 @@
+.godot/
+__pycache__/
+python/station_llm/runs/
+python/runs/
+.superpowers/
+.DS_Store
+.cc-connect/
+.claude-sessions
+
+# 备份/锁文件不入库
+*.blend1
+*.fbxbak
+*.rhl
+
+# ch3 大数据产物不入库(计划 Task3 Step4)
+runs/**/*.npz

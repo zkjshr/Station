@@ -1,0 +1,26 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/crowd/pedestrian.gd" id="1_ped"]
+
+[sub_resource type="CapsuleMesh" id="capsule"]
+radius = 0.25
+height = 1.7
+
+[node name="Pedestrian" type="Node3D"]
+script = ExtResource("1_ped")
+
+[node name="NavigationAgent3D" type="NavigationAgent3D" parent="."]
+path_desired_distance = 0.5
+target_desired_distance = 0.5
+path_height_offset = 0.25
+simplify_path = true
+simplify_epsilon = 0.2
+avoidance_enabled = true
+radius = 0.4
+max_speed = 2.0
+
+[node name="Model" type="Node3D" parent="."]
+
+[node name="Capsule" type="MeshInstance3D" parent="Model"]
+mesh = SubResource("capsule")
+visible = false

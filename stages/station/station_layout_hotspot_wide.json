@@ -1,0 +1,57 @@
+{
+  "name": "station_hotspot_wide",
+  "spawn_mode": "burst",
+  "floor": { "size": [160, 60] },
+  "wall_height": 4.0,
+  "wall_thickness": 0.4,
+  "walls": [
+	{ "from": [-80, -30], "to": [80, -30] },
+	{ "from": [-80, 30], "to": [-16, 30] },
+	{ "from": [-14, 30], "to": [14, 30] },
+	{ "from": [16, 30], "to": [80, 30] },
+	{ "from": [-80, -30], "to": [-80, 8] },
+	{ "from": [-80, 12], "to": [-80, 30] },
+	{ "from": [80, -30], "to": [80, 8] },
+	{ "from": [80, 12], "to": [80, 30] },
+	{ "from": [-50.75, -5], "to": [-49.25, -5], "thickness": 1.5 },
+	{ "from": [-20.75, -5], "to": [-19.25, -5], "thickness": 1.5 },
+	{ "from": [19.25, -5], "to": [20.75, -5], "thickness": 1.5 },
+	{ "from": [49.25, -5], "to": [50.75, -5], "thickness": 1.5 },
+	{ "from": [-50.75, 15], "to": [-49.25, 15], "thickness": 1.5 },
+	{ "from": [-20.75, 15], "to": [-19.25, 15], "thickness": 1.5 },
+	{ "from": [19.25, 15], "to": [20.75, 15], "thickness": 1.5 },
+	{ "from": [49.25, 15], "to": [50.75, 15], "thickness": 1.5 }
+  ],
+  "gate_line": {
+	"z": -10,
+	"from_x": -40,
+	"to_x": 40,
+	"gate_width": 2.0,
+	"gate_height": 1.1,
+	"gate_xs": [-30, -18, -6, 6, 18, 30]
+  },
+  "exits": [
+	{ "id": "exit_east", "pos": [79, 10], "width": 1.5 },
+	{ "id": "exit_north", "pos": [0, -29], "width": 0.8 },
+	{ "id": "exit_south", "pos": [0, 29], "width": 2.0 },
+	{ "id": "exit_west", "pos": [-79, 10], "width": 1.0 }
+  ],
+  "signs": [
+	{ "id": "sign_1", "pos": [-60, -20], "yaw_deg": 90, "target_exit": "exit_north" },
+	{ "id": "sign_2", "pos": [-20, -20], "yaw_deg": 90, "target_exit": "exit_north" },
+	{ "id": "sign_3", "pos": [20, -20], "yaw_deg": 90, "target_exit": "exit_north" },
+	{ "id": "sign_4", "pos": [60, -20], "yaw_deg": 90, "target_exit": "exit_north" },
+	{ "id": "sign_5", "pos": [-60, 8], "yaw_deg": 90, "target_exit": "exit_west" },
+	{ "id": "sign_6", "pos": [-20, 8], "yaw_deg": 90, "target_exit": "exit_west" },
+	{ "id": "sign_7", "pos": [20, 8], "yaw_deg": 90, "target_exit": "exit_east" },
+	{ "id": "sign_8", "pos": [60, 8], "yaw_deg": 90, "target_exit": "exit_east" }
+  ],
+  "spaces": [
+	{ "id": "space_1_platform", "name": "站台", "polygon": [[-80, -30], [80, -30], [80, -10], [-80, -10]] },
+	{ "id": "space_2_hall", "name": "大厅", "polygon": [[-80, -10], [80, -10], [80, 30], [-80, 30]] }
+  ],
+  "hotspot_region": [-70, -25, 140, 50],
+  "hotspot_radius": 4.0,
+  "hotspot_fraction": 0.65,
+  "background_zone": [-75, -5, 150, 30]
+}

@@ -1,0 +1,44 @@
+{
+  "name": "station_demo",
+  "floor": { "size": [80, 60] },
+  "wall_height": 4.0,
+  "wall_thickness": 0.4,
+  "walls": [
+	{ "from": [-40, -30], "to": [40, -30] },
+	{ "from": [-40, 30], "to": [-16, 30] },
+	{ "from": [-14, 30], "to": [14, 30] },
+	{ "from": [16, 30], "to": [40, 30] },
+	{ "from": [-40, -30], "to": [-40, 8] },
+	{ "from": [-40, 12], "to": [-40, 30] },
+	{ "from": [40, -30], "to": [40, 8] },
+	{ "from": [40, 12], "to": [40, 30] }
+  ],
+  "gate_line": {
+	"z": -10,
+	"from_x": -20,
+	"to_x": 20,
+	"gate_width": 2.0,
+	"gate_height": 1.1,
+	"gate_xs": [-15, -9, -3, 3, 9, 15]
+  },
+  "exits": [
+	{ "id": "exit_west", "pos": [-39, 10], "width": 1.0 },
+	{ "id": "exit_east", "pos": [39, 10], "width": 1.5 },
+	{ "id": "exit_south_a", "pos": [-15, 29], "width": 2.0 },
+	{ "id": "exit_south_b", "pos": [15, 29], "width": 0.8 }
+  ],
+  "signs": [
+	{ "id": "sign_1", "pos": [-20, 18], "yaw_deg": 90, "target_exit": "exit_south_a" },
+	{ "id": "sign_2", "pos": [20, 18], "yaw_deg": 90, "target_exit": "exit_south_b" },
+	{ "id": "sign_3", "pos": [-20, 2], "yaw_deg": 90, "target_exit": "exit_west" },
+	{ "id": "sign_4", "pos": [20, 2], "yaw_deg": 90, "target_exit": "exit_east" }
+  ],
+  "spaces": [
+	{ "id": "space_platform", "name": "站台", "polygon": [[-40, -30], [40, -30], [40, -10], [-40, -10]] },
+	{ "id": "space_hall", "name": "大厅", "polygon": [[-40, -10], [40, -10], [40, 30], [-40, 30]] }
+  ],
+  "spawn_zones": [
+	{ "id": "platform", "rect": [-30, -25, 60, 10] },
+	{ "id": "hall", "rect": [-35, -5, 70, 30] }
+  ]
+}

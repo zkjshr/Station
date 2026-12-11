@@ -1,0 +1,34 @@
+[gd_scene load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://scripts/signage/evac_sign.gd" id="1_evac"]
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_pole"]
+top_radius = 0.05
+bottom_radius = 0.05
+height = 2.5
+
+[sub_resource type="BoxMesh" id="BoxMesh_panel"]
+size = Vector3(1.6, 0.8, 0.06)
+
+[node name="EvacSign" type="Node3D"]
+script = ExtResource("1_evac")
+
+
+[node name="RodL" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.7, 3.4, 0)
+mesh = SubResource("CylinderMesh_pole")
+
+[node name="RodR" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.7, 3.4, 0)
+mesh = SubResource("CylinderMesh_pole")
+
+[node name="Panel" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.5, 0)
+mesh = SubResource("BoxMesh_panel")
+
+[node name="Label3D" type="Label3D" parent="Panel"]
+transform = Transform3D(-1, 0, -8.74228e-08, 0, 1, 0, 8.74228e-08, 0, -1, 0, 0, -0.05)
+pixel_size = 0.005
+font_size = 96
+modulate = Color(0.2, 1, 0.35, 1)
+text = "exit"
