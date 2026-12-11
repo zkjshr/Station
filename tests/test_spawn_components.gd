@@ -11,7 +11,7 @@ func _arg(name: String, fallback: String = "") -> String:
 	return fallback
 
 func _run() -> void:
-	var expected := _arg("--expected", "uniform")
+	var expected := _arg("--expected", "hot_block")
 	var scene: Node = load("res://stages/station/station_train.tscn").instantiate()
 	var manager: CrowdManager = scene.get_node("CrowdManager")
 	manager.max_pedestrians = 500
@@ -28,16 +28,16 @@ func _run() -> void:
 	var second_center := Vector2(10, 30)
 	var first_radius := 10.0
 	var second_radius := 10.0
-	if expected in ["single_peak", "dual_peak"]:
-		var config: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(
-			_arg("--layout-path")))
+	var block_rect := Rect2()
+	if expected in ["single_peak", "hot_block"]:
+		var layout_arg := _arg("--layout-path", "res://runs/collection_sight/layouts_v11s/hot_block.json")
+		var config: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(layout_arg))
 		var components: Array = config["spawn_override"]["components"]
-		first_center = Vector2(components[0]["center"][0], components[0]["center"][1])
-		first_radius = float(components[0]["radius"])
-		if expected == "dual_peak":
-			second_center = Vector2(components[1]["center"][0], components[1]["center"][1])
-			second_radius = float(components[1]["radius"])
+		if expected == "hot_block":
+			block_rect = manager._hot_block_rect(components[0])
 		else:
+			first_center = Vector2(components[0]["center"][0], components[0]["center"][1])
+			first_radius = float(components[0]["radius"])
 			second_center = Vector2(-first_center.x, first_center.y)
 	var west := 0
 	var east := 0
@@ -47,10 +47,14 @@ func _run() -> void:
 			continue
 		total += 1
 		var point := Vector2(child.global_position.x, child.global_position.z)
-		if point.distance_to(first_center) <= first_radius:
-			west += 1
-		if point.distance_to(second_center) <= second_radius:
-			east += 1
+		if expected == "hot_block":
+			if block_rect.has_point(point):
+				west += 1
+		else:
+			if point.distance_to(first_center) <= first_radius:
+				west += 1
+			if point.distance_to(second_center) <= second_radius:
+				east += 1
 	var west_share := float(west) / maxf(total, 1)
 	var east_share := float(east) / maxf(total, 1)
 	print("SPAWN_COMPONENTS expected=%s seed=%d total=%d first=%.4f second=%.4f" % [
@@ -58,8 +62,8 @@ func _run() -> void:
 	var ok := total == 500
 	if expected == "single_peak":
 		ok = ok and west_share >= 0.70 and west_share - east_share >= 0.45
-	elif expected == "dual_peak":
-		ok = ok and west_share >= 0.50 and east_share >= 0.25
+	elif expected == "hot_block":
+		ok = ok and west_share >= 0.55 and west_share <= 0.80
 	elif expected == "uniform":
 		ok = ok and west_share < 0.15 and east_share < 0.15 and absf(west_share - east_share) < 0.10
 	var report_path := _arg("--report")

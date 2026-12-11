@@ -137,18 +137,6 @@ def test_每个_job_拿到独立的策略实例(monkeypatch, tmp_path):
     assert np.array_equal(a["actions"][rows], b["actions"][rows])
 
 
-def test_dispatch_reset_option_reaches_the_env(monkeypatch, tmp_path):
-    """并行改造后 reset_options 仍须逐 episode 透传(§9.4 的机制开关)。"""
-    monkeypatch.setattr(cd, "VecEnv", _FakeVecEnv)
-    lp = _layout(tmp_path)
-    cd.collect(str(tmp_path / "d.npz"), [lp], episodes_per=2, seed=0,
-               max_pedestrians=100, policies=("dispatch",), T=20,
-               n_instances=2)
-    for env in _FakeVecEnv.last.envs:
-        for _, opts in env.seen:
-            assert opts.get("central_dispatch") is True, opts
-
-
 # ---- F4: 跨布局 obs 宽度不同(出口数 3-5)----
 
 class _FakeEnvNE(_FakeEnv):
@@ -213,21 +201,3 @@ def test_layouts_with_different_exit_counts_can_be_collected_together(
     # 动作列数不变(牌数没变),奖励/长度照常
     assert d["actions"].shape[2] == _FakeEnv.N_SIGNS
     assert len(d["length"]) == 8
-
-
-def test_wm_choice_trace_uses_the_current_layout_seed(monkeypatch, tmp_path):
-    class ChoicePolicy:
-        choice_history = [{"macro_step": 0, "id": "nearest"}]
-
-        def act(self, obs):
-            return np.zeros(3, np.int64), np.zeros(3, np.float32), 0.0
-
-    monkeypatch.setattr(cd, "VecEnv", _FakeVecEnv)
-    monkeypatch.setattr(cd, "make_policy", lambda *args, **kwargs: ChoicePolicy())
-    out = tmp_path / "wm.npz"
-    cd.collect(str(out), [_layout(tmp_path)], episodes_per=1, seed=0,
-               max_pedestrians=100, policies=("wm_dynamic@fake",), T=20)
-    traces = json.loads(out.with_suffix(".wm_choices.json").read_text())
-    assert traces[0]["seed"] == 0
-    assert traces[0]["scheme"] == "wm_dynamic@fake"
-    assert traces[0]["choices"][0]["id"] == "nearest"

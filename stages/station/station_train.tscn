@@ -3,10 +3,9 @@
 [ext_resource type="Script" uid="uid://bdog5teig225g" path="res://scripts/station/station_builder.gd" id="1_builder"]
 [ext_resource type="Script" uid="uid://0qpkse0s7gth" path="res://scripts/crowd/crowd_manager.gd" id="2_crowd"]
 [ext_resource type="PackedScene" path="res://scenes/pedestrian.tscn" id="3_ped"]
-[ext_resource type="Script" uid="uid://cunpdbp4xupt8" path="res://scripts/input_controller.gd" id="6_input"]
 [ext_resource type="Script" uid="uid://db0esua7fvpdo" path="res://scripts/semantic/station_semantics.gd" id="7_sem"]
 [ext_resource type="Script" uid="uid://cm47jpeu1phu" path="res://scripts/rl/episode_controller.gd" id="8_epc"]
-[ext_resource type="PackedScene" path="res://scenes/pedestrian_m.tscn" id="9_ped_m"]
+[ext_resource type="PackedScene" path="res://scenes/pedestrian.tscn" id="9_ped_m"]
 [ext_resource type="PackedScene" uid="uid://ju23o61w0a2i" path="res://runs/blender/model_3dm_colored.blend" id="9_ta161"]
 [ext_resource type="Material" uid="uid://crbl7qqfn36qa" path="res://stages/rhino/mat_lay_sign.tres" id="10_80eny"]
 [ext_resource type="Script" uid="uid://pv2r7vmyu5pa" path="res://scripts/station/demo_hud.gd" id="10_hud"]
@@ -103,9 +102,6 @@ station_builder = NodePath("../StationBuilder")
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=799743789]
 environment = SubResource("env")
-
-[node name="InputController" type="Node" parent="." unique_id=1116623094]
-script = ExtResource("6_input")
 
 [node name="DemoHUD" type="CanvasLayer" parent="." unique_id=1479527743 node_paths=PackedStringArray("crowd_manager", "episode_controller")]
 script = ExtResource("10_hud")

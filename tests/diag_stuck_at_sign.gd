@@ -130,8 +130,8 @@ func _report() -> void:
 
 func _dissect(p: Pedestrian) -> void:
 	var state: String = ["SEEK", "APPROACH", "GUIDED"][p._sign_state]
-	print("\n--- ped #%d state=%s exit=%s queued=%s forced=%s cd=%.2f speed=%.2f" % [
-		p.ped_id, state, repr_str(p.target_exit_id), p.is_queued, p.forced,
+	print("\n--- ped #%d state=%s exit=%s queued=%s cd=%.2f speed=%.2f" % [
+		p.ped_id, state, repr_str(p.target_exit_id), p.is_queued,
 		p._sign_cooldown, p.speed])
 	print("    pos=%s navT=%s d2navT=%.3f nav_finished=%s is_running=%s nav_vel=%s" % [
 		_v(p.global_position), _v(p._nav.target_position),

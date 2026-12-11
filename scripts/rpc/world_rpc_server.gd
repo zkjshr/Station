@@ -1,8 +1,7 @@
 class_name WorldRPCServer extends Node
-## Unified world-manipulation RPC (M3): ONE TCP/NDJSON channel carrying both
-## planes (spec: general world-manipulation RPC). Scene-manipulation methods are
-## answered inline; episode methods are delegated to the scene's EpisodeController
-## and answered asynchronously (Task 3).
+## Unified world-manipulation RPC: ONE TCP/NDJSON channel carrying scene-property
+## edits, HUD sync, and the episode plane. Scene/HUD methods are answered inline;
+## episode methods are delegated to the scene's EpisodeController (step is async).
 ## process_mode ALWAYS so the server keeps responding while the tree is paused.
 
 var _server := TCPServer.new()
@@ -10,8 +9,6 @@ var _peers: Array[StreamPeerTCP] = []
 var _buffers: Dictionary = {}  # peer -> String (partial line accumulator)
 var _pending_peer: StreamPeerTCP = null  # single outstanding async episode step
 var _pending_id: Variant = null
-var verbs_path: String = "res://stages/journey/journey_verbs.json"
-var _verbs: Dictionary = {}  # verb -> spec (see journey_verbs.json)
 var _stuck_prev: Dictionary = {}  # ped_id -> Vector3(卡点探测快照)
 
 func _ready() -> void:
@@ -19,17 +16,15 @@ func _ready() -> void:
 	SimParams.TIME_SCALE = _resolve_time_scale()
 	Engine.time_scale = SimParams.TIME_SCALE
 	SimParams.MAX_EPISODE_TIME_OVERRIDE = _resolve_max_episode_time()
-	SimParams.EXIT_CLOSURE_ENABLED = _has_user_arg("--exit-closure")
 	var port := _resolve_port()
 	var err := _server.listen(port)
 	if err != OK:
 		push_warning("WorldRPC: cannot listen on port %d (err %d)" % [port, err])
 	else:
 		print("WorldRPC: listening on %d" % port)
-	_load_verbs()
 
 func _resolve_port() -> int:
-	# M5 multi-instance: `-- --rpc-port N` (Godot user args come after `--`).
+	# Multi-instance: `-- --rpc-port N` (Godot user args come after `--`).
 	var args := OS.get_cmdline_user_args()
 	for i in args.size():
 		if args[i] == "--rpc-port" and i + 1 < args.size():
@@ -40,8 +35,7 @@ func _resolve_port() -> int:
 	return SimParams.RPC_PORT
 
 func _resolve_time_scale() -> float:
-	# M5 time dilation: `-- --time-scale K` (user args after `--`; same
-	# passthrough pattern as --rpc-port). Default 1.0 = legacy byte-identical.
+	# `-- --time-scale K` (user args after `--`). Default 1.0 = real-time.
 	var args := OS.get_cmdline_user_args()
 	for i in args.size():
 		if args[i] == "--time-scale" and i + 1 < args.size():
@@ -52,8 +46,7 @@ func _resolve_time_scale() -> float:
 	return 1.0
 
 func _resolve_max_episode_time() -> float:
-	# RP1(2026-09-27): `-- --max-episode-time S`(sim-秒)。>0 启用"wall 压缩"
-	# 语义(预算=物理秒,与 time_scale 解耦);缺省 0 = 旧"时间膨胀"语义逐位不变。
+	# `-- --max-episode-time S`(sim-秒)。>0 时预算=物理秒,与 time_scale 解耦。
 	var args := OS.get_cmdline_user_args()
 	for i in args.size():
 		if args[i] == "--max-episode-time" and i + 1 < args.size():
@@ -62,17 +55,6 @@ func _resolve_max_episode_time() -> float:
 				return maxf(float(v), 1.0)
 			push_warning("WorldRPC: ignoring non-numeric --max-episode-time value %r" % v)
 	return 0.0
-
-func _has_user_arg(flag: String) -> bool:
-	return OS.get_cmdline_user_args().has(flag)
-
-func _load_verbs() -> void:
-	var text := FileAccess.get_file_as_string(verbs_path)
-	var data: Variant = JSON.parse_string(text)
-	if data is Dictionary:
-		_verbs = data.get("verbs", {})
-	else:
-		push_warning("WorldRPC: cannot load verbs from %s" % verbs_path)
 
 func _process(_delta: float) -> void:
 	while _server.is_connection_available():
@@ -114,16 +96,10 @@ func _handle_line(peer: StreamPeerTCP, line: String) -> void:
 	match method:
 		"set_property", "set_transform":
 			_send(peer, {"id": id, "result": _scene_plane(method, params)})
-		"describe", "reset", "observe", "observe_cells", "step", "close_exit", "diag", "stuck_scan":
+		"describe", "reset", "observe", "step", "diag", "stuck_scan":
 			_episode_plane(peer, id, method, params)
-		"look", "inspect", "query", "agent_state", "walk_to", "interact", "set_semantic_property":
-			_send(peer, {"id": id, "result": _tool_plane(method, params)})
 		"ui_sync":
 			_send(peer, {"id": id, "result": _demo_hud_sync(params)})
-		"capture_panorama":
-			_visual_capture_panorama(peer, id)
-		"raytrace_point":
-			_send(peer, {"id": id, "result": _raytrace_point(params)})
 		_:
 			_send(peer, {"id": id, "error": "not implemented: %s" % method})
 
@@ -320,16 +296,8 @@ func _episode_plane(peer: StreamPeerTCP, id: Variant, method: String, params: Di
 			return
 		"observe":
 			_send(peer, {"id": id, "result": ctrl.observe()})
-		"observe_cells":
-			_send(peer, {"id": id, "result": ctrl.observe_cells()})
 		"reset":
-			_send(peer, {"id": id, "result": ctrl.request_reset(int(params.get("seed", 0)), int(params.get("max_pedestrians", -1)), bool(params.get("central_dispatch", false)))})
-		"close_exit":
-			# RP6(2026-09-28): mid-egress exit closure。inline(树处于 step 间
-			# 暂停态),由 episode_controller 转发 crowd_manager;flag 守护在
-			# ctrl.close_exit 内(无 --exit-closure 返回 error)。
-			_send(peer, {"id": id, "result": ctrl.close_exit(
-				String(params.get("exit_id", "")), bool(params.get("open", false)))})
+			_send(peer, {"id": id, "result": ctrl.request_reset(int(params.get("seed", 0)), int(params.get("max_pedestrians", -1)))})
 		"step":
 			if _pending_peer != null:
 				_send(peer, {"id": id, "error": "an episode step is already in flight"})
@@ -349,167 +317,3 @@ func _on_episode_completed(result: Dictionary) -> void:
 		_send(_pending_peer, {"id": _pending_id, "result": result})
 		_pending_peer = null
 		_pending_id = null
-
-# --- LLM tool plane (M4a): real-time, all synchronous/inline ---
-
-func _tool_plane(method: String, params: Dictionary) -> Dictionary:
-	if method == "set_semantic_property":
-		return _tool_set_semantic_property(params)
-	var agent := _journey_agent()
-	if agent == null:
-		return {"ok": false, "error": "no journey agent in scene"}
-	match method:
-		"look":
-			return _tool_look(agent)
-		"inspect":
-			return _tool_inspect(params)
-		"query":
-			return _tool_query(params)
-		"agent_state":
-			return _tool_agent_state(agent)
-		"walk_to":
-			return _tool_walk_to(agent, params)
-		"interact":
-			return _tool_interact(agent, params)
-	return {"ok": false, "error": "unknown tool"}
-
-func _tool_set_semantic_property(params: Dictionary) -> Dictionary:
-	var obj := Semantics.get_object(String(params.get("semantic_id", "")))
-	if obj == null:
-		return {"ok": false, "error": "unknown semantic id"}
-	obj.properties[String(params.get("key", ""))] = params.get("value")
-	return {"ok": true}
-
-func _journey_agent() -> Node3D:
-	return get_tree().get_first_node_in_group("journey_agent")
-
-# --- Visual channel plane (M4d): panorama capture is async (awaits rendered ---
-# frames), raytrace is answered inline. Both delegate to the PanoramaCapture
-# autoload; the agent lookup reuses the "journey_agent" group like the tool plane.
-
-func _visual_capture_panorama(peer: StreamPeerTCP, id: Variant) -> void:
-	var agent := _journey_agent()
-	if agent == null:
-		_send(peer, {"id": id, "result": {"ok": false, "error": "no agent"}})
-		return
-	var frames: Array = await PanoramaCapture.capture_panorama(agent.global_position)
-	if _peers.has(peer):
-		_send(peer, {"id": id, "result": {"ok": true, "frames": frames}})
-
-func _raytrace_point(params: Dictionary) -> Dictionary:
-	var agent := _journey_agent()
-	if agent == null:
-		return {"ok": false, "error": "no agent"}
-	return PanoramaCapture.raytrace_point(
-		agent.global_position,
-		int(params.get("image_x", 0)),
-		int(params.get("image_y", 0)),
-		int(params.get("direction", 0))
-	)
-
-func _tool_look(agent: Node3D) -> Dictionary:
-	var objs := []
-	var ap := agent.global_position
-	for obj in Semantics.all():
-		if obj.semantic_id == "passenger" or obj.klass == "Space":
-			continue
-		var node := _node_for_id(obj.semantic_id)
-		if node == null:
-			continue
-		var offset := node.global_position - ap
-		var dist := Vector2(offset.x, offset.z).length()
-		if dist > SimParams.LOOK_RADIUS:
-			continue
-		objs.append({
-			"semantic_id": obj.semantic_id,
-			"class": obj.klass,
-			"name": obj.display_name,
-			"distance": snappedf(dist, 0.1),
-			"direction": _compass(offset),
-		})
-	objs.sort_custom(func(a, b): return a["distance"] < b["distance"])
-	return {"ok": true, "space": Semantics.locate(ap), "objects": objs.slice(0, 15)}
-
-func _tool_inspect(params: Dictionary) -> Dictionary:
-	var sid := String(params.get("semantic_id", ""))
-	var obj := Semantics.get_object(sid)
-	if obj == null:
-		return {"ok": false, "error": "unknown semantic id"}
-	return {"ok": true, "semantic_id": sid, "class": obj.klass, "name": obj.display_name, "state": Semantics.state_of(sid)}
-
-func _tool_query(params: Dictionary) -> Dictionary:
-	var klass := String(params.get("class", ""))
-	var space := String(params.get("space", ""))
-	var objs := []
-	for obj in Semantics.filter(klass, space):
-		objs.append({"semantic_id": obj.semantic_id, "class": obj.klass, "name": obj.display_name})
-	return {"ok": true, "objects": objs}
-
-func _tool_agent_state(agent: Node3D) -> Dictionary:
-	return {
-		"ok": true,
-		"position": [snappedf(agent.global_position.x, 0.1), snappedf(agent.global_position.z, 0.1)],
-		"space": Semantics.locate(agent.global_position),
-		"nav_status": agent.nav_status(),
-		"security_cleared": agent.flags.get("security_cleared", false),
-		"checked_in": agent.flags.get("checked_in", false),
-		"boarded": agent.flags.get("boarded", false),
-	}
-
-func _tool_walk_to(agent: Node3D, params: Dictionary) -> Dictionary:
-	var pos: Variant = _resolve_target(params.get("target"))
-	if pos == null:
-		return {"ok": false, "error": "cannot resolve target"}
-	agent.walk_to(pos)
-	return {"ok": true, "status": "walking", "target_position": [pos.x, pos.z]}
-
-func _tool_interact(agent: Node3D, params: Dictionary) -> Dictionary:
-	var verb := String(params.get("verb", ""))
-	var spec: Variant = _verbs.get(verb)
-	if spec == null:
-		return {"ok": false, "error": "unknown verb: %s" % verb}
-	# "anywhere" verbs (e.g. wait): no target or proximity needed.
-	if spec.get("anywhere", false):
-		return {"ok": true, "result": String(spec.get("result", "done"))}
-	var sid := String(params.get("semantic_id", ""))
-	var node := _node_for_id(sid)
-	var obj := Semantics.get_object(sid)
-	if node == null or obj == null:
-		return {"ok": false, "error": "unknown semantic id"}
-	var allowed: Array = spec.get("classes", [])
-	if not allowed.is_empty() and not (obj.klass in allowed):
-		return {"ok": false, "error": "cannot %s a %s" % [verb, obj.klass]}
-	var dist := Vector2(agent.global_position.x, agent.global_position.z).distance_to(Vector2(node.global_position.x, node.global_position.z))
-	if dist > SimParams.INTERACT_RADIUS:
-		return {"ok": false, "error": "too far (%.1f m)" % dist}
-	for k in spec.get("require", {}):
-		if obj.properties.get(k) != spec["require"][k]:
-			return {"ok": false, "error": String(spec.get("require_fail", "requirement not met"))}
-	for k in spec.get("set_flags", {}):
-		agent.flags[k] = spec["set_flags"][k]
-	return {"ok": true, "result": String(spec.get("result", "done")).replace("{id}", sid)}
-
-func _resolve_target(target: Variant) -> Variant:  # Vector3 or null
-	if target is Array and target.size() >= 2:
-		return Vector3(float(target[0]), 0.0, float(target[1]))
-	if target is String:
-		var node := _node_for_id(target)
-		if node != null:
-			return node.global_position
-		for obj in Semantics.filter("Space"):
-			if obj.semantic_id == target or obj.display_name == target:
-				var c := _polygon_centroid(obj.properties.get("polygon", PackedVector2Array()))
-				return Vector3(c.x, 0.0, c.y)
-	return null
-
-func _compass(offset: Vector3) -> String:
-	var angle := rad_to_deg(atan2(offset.x, -offset.z))  # 0 = north(-z), cw
-	angle = fmod(angle + 360.0, 360.0)
-	var dirs := ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"]
-	return dirs[int(round(angle / 45.0)) % 8]
-
-func _polygon_centroid(poly: PackedVector2Array) -> Vector2:
-	var c := Vector2.ZERO
-	for p in poly:
-		c += p
-	return c / maxf(float(poly.size()), 1.0)

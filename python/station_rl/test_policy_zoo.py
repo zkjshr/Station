@@ -48,13 +48,6 @@ def test_every_base_arm_constructs_and_acts(layout_path):
         assert a.min() >= 0 and a.max() < N_EXITS, name
 
 
-def test_dispatch_reports_the_reset_switch(layout_path):
-    """曾经的 bug:采集侧不透传 central_dispatch,dispatch 臂静默退化。"""
-    pol = _mk("dispatch", layout_path)
-    opts = pz.prepare_episode(pol, {"hotspot_region": [-70, -25, 140, 50]}, 3)
-    assert opts == {"central_dispatch": True}
-
-
 def test_non_dispatch_arms_ask_for_no_reset_keys(layout_path):
     for name in ("random", "rule", "static_nearest", "conc@3"):
         assert pz.prepare_episode(_mk(name, layout_path), {}, 1) == {}
@@ -132,43 +125,23 @@ def test_action_concentration_scale():
     assert pz.action_concentration([0, 0, 1, 2], 4) == 0.5
 
 
-# ---- 采集切分的不变量(设计文档 §9.4/§9.5)----
+# ---- hot_block 与集中度臂不变量 ----
 
-def test_dispatch_never_enters_the_training_split():
-    """§9.4:dispatch 的动作是假标签(不经牌通道),进训练集就是不可识别缺陷复发。"""
-    from station_rl import collect_cells as cc
-    assert "dispatch" not in cc.TRAIN_ARMS
-    assert "dispatch" not in cc.HELDOUT_ARMS
-    assert "dispatch" in cc.EVAL_ONLY_ARMS
-
-
-def test_splits_are_disjoint():
-    from station_rl import collect_cells as cc
-    seen = set()
-    for arms in cc.SPLITS.values():
-        assert not (seen & set(arms)), f"切分重叠:{seen & set(arms)}"
-        seen |= set(arms)
+def test_hot_block_center_matches_godot_hash():
+    from station_rl.hotspot_policies import hot_block_center
+    rect = [-27.68078, -52.64535, 27.68078, 52.64535]
+    # seed=12345: idx = floor(8 * frac(12345 * 0.61803398875)) = 7 -> row0=3, col0=1
+    cx, cz = hot_block_center(12345, rect)
+    assert cx == pytest.approx(-9.226926 + 36.9077 * 0.5, abs=1e-3)
+    assert cz == pytest.approx(-10.52907 + 42.11628 * 0.5, abs=1e-3)
 
 
-def test_heldout_policy_interpolates_the_concentration_axis(layout_path):
-    """留出臂的集中度必须落在训练臂的区间内(考内插而非外推)。"""
-    from station_rl import collect_cells as cc
-    tr = [v for v in cc.check_arm_coverage(layout_path, cc.TRAIN_ARMS).values()
-          if isinstance(v, float)]
-    ho = [v for v in cc.check_arm_coverage(layout_path, cc.HELDOUT_ARMS).values()
-          if isinstance(v, float)]
-    assert ho and tr
-    assert min(tr) <= min(ho) and max(ho) <= max(tr)
-
-
-def test_training_split_covers_more_levels_than_the_old_four_arm_mix(layout_path):
-    """旧四选一只有 4 个集中度档位;新配比必须严格更多。"""
-    from station_rl import collect_cells as cc
-    cov = cc.check_arm_coverage(layout_path, cc.TRAIN_ARMS)
-    assert len({v for v in cov.values() if isinstance(v, float)}) > 4, cov
-
-
-def test_collect_cells_default_action_repeat_is_the_design_value():
-    from station_rl import collect_cells as cc
-    from station_rl.train_cell_wm import MACRO_ACTION_REPEAT
-    assert cc.MACRO_ACTION_REPEAT == MACRO_ACTION_REPEAT == 3
+def test_concentration_arms_span_multiple_levels(layout_path):
+    from station_rl.policy_zoo import concentration_arms, make_policy, action_concentration
+    import json
+    n_signs = len(json.load(open(layout_path))["signs"])
+    shares = set()
+    for arm in concentration_arms(n_signs):
+        pol = make_policy(arm, n_agents=n_signs, n_actions=4, seed=0, layout_path=layout_path)
+        shares.add(round(action_concentration(pol.act(None)[0], 4), 4))
+    assert len(shares) > 1

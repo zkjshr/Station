@@ -175,8 +175,8 @@ func _detail_text(p: Pedestrian) -> String:
 	var appr := "null"
 	if p._approach_sign != null:
 		appr = String(p._approach_sign.name)
-	return "state=%s running=%s queued=%s forced=%s\nexit=%s nav_finished=%s\npos=%s speed=%.2f tier=%s\nnav_target=%s approach=%s cooldown=%.2f" % [
-		state, p.is_running, p.is_queued, p.forced,
+	return "state=%s running=%s queued=%s\nexit=%s nav_finished=%s\npos=%s speed=%.2f tier=%s\nnav_target=%s approach=%s cooldown=%.2f" % [
+		state, p.is_running, p.is_queued,
 		p.target_exit_id, p._nav.is_navigation_finished(),
 		p.global_position, p.speed, p._tier,
 		p._nav.target_position, appr, p._sign_cooldown]

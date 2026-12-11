@@ -57,35 +57,3 @@ def test_macro_episode_packs_like_before():
     ep = _rollout_episode(venv, 0, pol, "a0", 1, 1000, 0, action_repeat=3)
     packed = pack_episode(ep, T=10, D=4)
     assert packed["length"] == 3 and packed["obs"].shape == (11, 4)
-
-
-class _CellsEnv(_FakeEnv):
-    def __init__(self, max_steps):
-        super().__init__(max_steps=max_steps)
-        self.cells_calls = 0
-
-    def observe_cells(self):
-        self.cells_calls += 1
-        return {"call": self.cells_calls}
-
-
-class _CellsPolicy:
-    needs_cells = True
-
-    def __init__(self):
-        self.snapshot_ids = []
-
-    def act(self, obs, cells):
-        self.snapshot_ids.append(id(cells))
-        return np.array([0], np.int64), np.zeros(1, np.float32), 0.0
-
-
-def test_dynamic_policy_and_recording_share_one_cells_snapshot():
-    venv = _FakeVec(max_steps=4)
-    env = _CellsEnv(max_steps=4)
-    venv.envs[0] = env
-    policy = _CellsPolicy()
-    ep = _rollout_episode(venv, 0, policy, "a0", 1, 1000, 0,
-                          action_repeat=1, record_cells=True)
-    assert env.cells_calls == 5
-    assert policy.snapshot_ids == [id(cells) for cells in ep["cells"][:-1]]

@@ -22,10 +22,31 @@ EXIT_ORDER = ("exit_east", "exit_north", "exit_south", "exit_west")
 
 
 def hotspot_center(seed: int, region):
-    """与 crowd_manager._hotspot_center 同源(spec §2.2),逐位可复现。"""
+    """旧随机圆心布局的哈希(仅兼容旧 hotspot_region 布局)。"""
     x0, z0, w, h = region
     cx = x0 + ((seed * 0.61803398875) % 1.0) * w
     cz = z0 + ((seed * 0.41421356237) % 1.0) * h
+    return (cx, cz)
+
+
+def hot_block_center(seed: int, base_rect, rows: int = 5, cols: int = 3,
+                     block_rows: int = 2, block_cols: int = 2):
+    """与 Godot crowd_manager._hot_block_rect 逐位同源(黄金比哈希选 2×2 块,勿改常数)。
+
+    base_rect = [x0, z0, x1, z1](场景 HotZone 范围);行 0 = z 最小,列 0 = x 最小。
+    """
+    x0, z0, x1, z1 = [float(v) for v in base_rect]
+    rows, cols = max(int(rows), 1), max(int(cols), 1)
+    brow = min(max(int(block_rows), 1), rows)
+    bcol = min(max(int(block_cols), 1), cols)
+    n_pos = (rows - brow + 1) * (cols - bcol + 1)
+    idx = min(int(((float(seed) * 0.61803398875) % 1.0) * n_pos), n_pos - 1)
+    row0 = idx // (cols - bcol + 1)
+    col0 = idx % (cols - bcol + 1)
+    bw = (x1 - x0) * bcol / cols
+    bh = (z1 - z0) * brow / rows
+    cx = x0 + (x1 - x0) * col0 / cols + bw * 0.5
+    cz = z0 + (z1 - z0) * row0 / rows + bh * 0.5
     return (cx, cz)
 
 

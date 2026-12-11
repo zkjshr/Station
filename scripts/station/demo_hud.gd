@@ -1,14 +1,12 @@
 class_name DemoHUD extends CanvasLayer
-## Three-arm visual-demo HUD (spec 2026-08-10 §2): policy name + live metrics
-## + sn/sq/oracle switch buttons. PROCESS_MODE_ALWAYS: the episode tree is
-## paused between decision steps, buttons must stay clickable then.
+## Visual-demo HUD: policy name + live metrics + sn/sq/oracle switch buttons.
+## PROCESS_MODE_ALWAYS: the episode tree is paused between decision steps,
+## buttons must stay clickable then.
 
 @export var crowd_manager: CrowdManager
 @export var episode_controller: Node  # EpisodeController; reads _sim_time
-## headed 演示专用(2026-08-15):burst 布局的 _process 不 trickle 出生,人只在
-## reset() 里一次性预填充,而 reset 的唯一调用者是 RPC(训练侧)——headed 空跑场地
-## 永远是空的。开启后进场自动撒一批 cohort。默认 false:station_train.tscn 不设此
-## 项,训练行为逐字节不变(Python 自己 RPC reset)。
+## headed 演示专用:开启后进场等待 navmesh 同步并自动预铺一批 cohort。
+## 默认 false:训练/采集由 Python RPC reset 驱动,不自动撒人。
 @export var autostart_cohort: bool = false
 ## headless 下也建 UI。仅测试用;场景里一律不设(训练靠此早退省掉整套 Control 树)。
 @export var headless_ui: bool = false
@@ -23,25 +21,18 @@ var _center: Array = []
 var _policy_label: Label
 var _info_label: Label
 var _metrics_label: Label
-var _ops_label: Label
 var _refresh_accum := 0.0
-## 目的地连线开关(headed 目验,2026-09-14):开 = 每 agent 位置 → 当前导航
-## 目的地画一条青色渐隐线,目的地处画黄色小柱。3D 世界节点挂 Station 根。
+## 目的地连线开关(headed 目验):开 = 每 agent 位置 → 当前导航目的地画一条渐隐线。
 var _show_dest: bool = false
 var _dest_lines: MeshInstance3D
-## A* 路径显示(2026-10-18):总开关 + 右侧列表选中过滤(-1 = 全部)。
+## A* 路径显示:总开关 + 右侧列表选中过滤(-1 = 全部)。
 var _astar_master := false
 var _filter_ped: int = -1
 var _agent_list: ItemList
 var _agent_panel: PanelContainer
 var _list_sig: int = -1
-## 自动最近出口模式(2026-10-18):出生即朝最近出口,跳过 SEEK 游荡。
+## 自动最近出口模式(对照开关,默认关):开 = 出生即朝最近出口,跳过读牌。
 var _auto_nearest := false
-
-
-func _set_wedges_visible(on: bool) -> void:
-	for s in get_tree().get_nodes_in_group("evac_signs"):
-		s.set_wedges_visible(on)
 
 
 func _ready() -> void:
@@ -49,105 +40,22 @@ func _ready() -> void:
 	add_to_group("demo_hud")
 	if DisplayServer.get_name() == "headless" and not headless_ui:
 		return  # 训练:不建 UI(set_info/take_requested 仍可安全调用,_refresh 自带 null 早退)
-	if OS.get_environment("STATION_HEADED") == "1":
-		_overhead_view()  # 有头采集(2026-09-10):俯视机位 + 保留 HUD,仅不自启
 	_build_ui()
 	_refresh()
 	if autostart_cohort:
-		# headless 一律不自启:测试/训练由外部(测试脚本 / Python RPC)驱动 reset,
-		# 自启会与之竞争并覆盖种子。同 pedestrian.gd 头顶标签的 headed-only 口径。
-		# 双保险(2026-10-18 自动出口"没生效"排查):默认 meta 不依赖按钮
-		# toggled 信号——外部工具改脚本时编辑器可能仍挂旧缓存,信号顺序
-		# 语义失效;这里对演示场景直写,spawn 侧只认 meta。
+		# 默认走标识牌引导:关闭自动最近出口,应用静态最近(sn)牌指向。
+		_active_policy = "sn"
+		_policy_name = "sn 静态最近"
 		if crowd_manager != null:
-			crowd_manager.set_meta("auto_nearest_exit", true)
+			crowd_manager.set_meta("auto_nearest_exit", false)
 		_autostart()
 
 
-## 有头采集目验(2026-09-10):默认进厅即顶视(臂长按厅跨度自适应,跟随厅心锚点),
-## V 键一键切回原追尾视角(SpringArm 14m 跟 Player)。只影响 STATION_HEADED=1。
-var _cam_anchor: Node3D
-var _cam_saved := {}
-var _view_overhead := false
-
-func _overhead_view() -> void:
-	var cam := get_node_or_null("../OrbitalCamera")
-	if cam == null or crowd_manager == null or crowd_manager.station_builder == null:
-		return
-	var arm: SpringArm3D = cam.get_node("SpringArm")
-	var cam3d: Camera3D = arm.get_node("Camera")
-	_cam_saved = {"target": cam.target_to_follow, "len": arm.spring_length,
-			"rx": arm.rotation.x, "pos": arm.position,
-			"proj": cam3d.projection, "size": cam3d.size, "fov": cam3d.fov}
-	var half: Vector2 = crowd_manager.station_builder.floor_size * 0.5
-	if _cam_anchor == null:
-		_cam_anchor = Node3D.new()
-		_cam_anchor.name = "OverheadAnchor"
-		_cam_anchor.position = Vector3(0, 1.0, 0)
-		add_child(_cam_anchor)
-	_apply_overhead(cam, max(half.x, half.y) * 2.0)
-	_view_overhead = true
-
-func _apply_overhead(cam: Node3D, span: float) -> void:
-	var arm: SpringArm3D = cam.get_node("SpringArm")
-	cam.target_to_follow = _cam_anchor
-	# 正摄影像:严格 nadir(-90 度)+ 正交投影,尺寸按厅长宽与视口纵横比取包络
-	arm.rotation.x = -PI / 2
-	arm.position = Vector3.ZERO
-	arm.spring_length = span * 0.7 + 10.0
-	var cam3d: Camera3D = arm.get_node("Camera")
-	var aspect: float = 1.78
-	var vp := get_viewport()
-	if vp != null:
-		var vs := vp.get_visible_rect().size
-		if vs.y > 0.0:
-			aspect = vs.x / vs.y
-	var h_span: float = max(half_x(), half_y()) * 2.0 + 8.0
-	var v_span: float = min(half_x(), half_y()) * 2.0 + 8.0
-	cam3d.projection = Camera3D.PROJECTION_ORTHOGONAL
-	cam3d.size = max(v_span, h_span / aspect)
-
-func half_x() -> float:
-	return crowd_manager.station_builder.floor_size.x * 0.5 if (
-			crowd_manager != null and crowd_manager.station_builder != null) else 40.0
-
-func half_y() -> float:
-	return crowd_manager.station_builder.floor_size.y * 0.5 if (
-			crowd_manager != null and crowd_manager.station_builder != null) else 15.0
-
-func _toggle_view() -> void:
-	var cam := get_node_or_null("../OrbitalCamera")
-	if cam == null or _cam_saved.is_empty():
-		return
-	var arm: SpringArm3D = cam.get_node("SpringArm")
-	var cam3d: Camera3D = arm.get_node("Camera")
-	if _view_overhead:
-		cam.target_to_follow = _cam_saved["target"]
-		arm.spring_length = _cam_saved["len"]
-		arm.rotation.x = _cam_saved["rx"]
-		arm.position = _cam_saved["pos"]
-		cam3d.projection = _cam_saved["proj"]
-		cam3d.size = _cam_saved["size"]
-		cam3d.fov = _cam_saved["fov"]
-	elif crowd_manager != null and crowd_manager.station_builder != null:
-		var half: Vector2 = crowd_manager.station_builder.floor_size * 0.5
-		_apply_overhead(cam, max(half.x, half.y) * 2.0)
-	_view_overhead = not _view_overhead
-	print("demo_hud: view -> ", "overhead" if _view_overhead else "chase")
-
-func _input(event: InputEvent) -> void:
-	if event is InputEventKey and event.pressed and not event.echo 			and event.keycode == KEY_V:
-		_toggle_view()
-
-
 ## 等 navmesh 首次同步后再撒人:spawn 取样走 NavigationServer3D.map_get_closest_point,
-## bake 未同步时会把人投到原点堆叠。两帧即够(与 tests/test_evac_smoke.gd 同口径)。
+## bake 未同步时会把人投到原点堆叠。
 func _autostart() -> void:
 	await get_tree().physics_frame
 	await get_tree().physics_frame
-	# navmap 就绪门(2026-10-18):iteration<2 时 map_get_closest_point 恒返回
-	# 原点,出生全走 ZERO 哨兵 = 裸候选直出(编辑器侧"座椅内出生"根因;
-	# 无头 --script 验证时 reset 在 frame60 故未暴露)。
 	if crowd_manager != null:
 		for i in range(600):
 			if NavigationServer3D.map_get_iteration_id(
@@ -160,9 +68,8 @@ func _autostart() -> void:
 func _respawn() -> void:
 	if crowd_manager != null:
 		crowd_manager.reset(crowd_manager.seed)
-		# 重置后重挂当前策略(本拍未入队;动态臂由 _process 周期接管)
-		if _active_policy != "":
-			_apply_policy.call_deferred(_active_policy)
+		# 重置后重挂当前策略(本拍未入队;动态策略由 _process 周期接管)
+		_apply_policy.call_deferred(_active_policy if _active_policy != "" else "sn")
 
 
 func _build_ui() -> void:
@@ -173,7 +80,7 @@ func _build_ui() -> void:
 	panel.add_child(vb)
 	var hb := HBoxContainer.new()
 	vb.add_child(hb)
-	for spec in [["sn 静态最近", "sn"], ["sq 最短队列", "sq"], ["oracle 全知绕行", "oracle"], ["dispatch 中央调度", "dispatch"]]:
+	for spec in [["sn 静态最近", "sn"], ["sq 最短队列", "sq"], ["oracle 全知绕行", "oracle"]]:
 		var key: String = spec[1]  # 循环体内局部拷贝,避免闭包捕获陷阱
 		var b := Button.new()
 		b.text = spec[0]
@@ -197,42 +104,20 @@ func _build_ui() -> void:
 	tb.text = "目的地连线"
 	tb.toggled.connect(_set_dest_lines_on)
 	hb2.add_child(tb)
-	# 可见范围显示开关(2026-09-14 用户裁决:可见范围数值按规范资料口径固定,
-	# 开关只控场景中楔形可视化显示与否,不改任何行为参数)。
-	var rb2 := Button.new()
-	rb2.toggle_mode = true
-	rb2.button_pressed = true
-	rb2.text = "可见范围显示"
-	rb2.toggled.connect(_set_wedges_visible)
-	hb2.add_child(rb2)
-	# A* 路径总开关(2026-10-18):开 = 右侧出现 agent 列表;未选(«全部»)
-	# 显示全体路径,选中某 agent 只显示其 A* 路径。
+	# A* 路径总开关:开 = 右侧出现 agent 列表;未选(«全部»)显示全体路径,
+	# 选中某 agent 只显示其 A* 路径。
 	var ab := Button.new()
 	ab.toggle_mode = true
 	ab.text = "A*路径"
 	ab.toggled.connect(_set_astar_paths_on)
 	hb2.add_child(ab)
-	# 自动最近出口(默认仅演示场景开;置 pressed 会发 toggled 信号写 meta,
-	# 训练场景缺省 false 不触发,行为逐位不变)。
+	# 自动最近出口(对照开关,默认关 = 听牌模式)。
 	var nb := Button.new()
 	nb.toggle_mode = true
 	nb.text = "自动最近出口"
 	nb.toggled.connect(_set_auto_nearest_on)
-	# connect 之后再置 pressed:toggled 信号才有监听者,meta 才会写入。
-	if autostart_cohort:
-		nb.set_pressed_no_signal(false)
-		nb.button_pressed = true
+	nb.set_pressed_no_signal(false)
 	hb2.add_child(nb)
-	# 运营模式(2026-10-20):车次时刻表驱动——乘车旅客按检票口条带聚集,
-	# 闸机按速率吞吐;疏散按钮触发时全体切回疏散(初始分布=当前非均质)。
-	var ob := Button.new()
-	ob.toggle_mode = true
-	ob.text = "运营模式"
-	ob.toggled.connect(_set_ops_mode_on)
-	hb2.add_child(ob)
-	_ops_label = Label.new()
-	_ops_label.add_theme_font_size_override("font_size", 15)
-	vb.add_child(_ops_label)
 	# 右侧 agent 列表面板(总开关开启时可见)。
 	_agent_list = ItemList.new()
 	_agent_list.select_mode = ItemList.SELECT_SINGLE
@@ -279,7 +164,7 @@ func _process(delta: float) -> void:
 		_rebuild_agent_list()
 	if _show_dest:
 		_rebuild_dest_lines()
-	# 本地策略:动态臂(sq/oracle/dispatch)周期重算(交互有头无 Python 轮询,
+	# 本地策略:动态策略(sq/oracle)周期重算(交互有头无 Python 轮询,
 	# requested_policy 的 RPC 通道保持兼容,两路并存)。
 	if _active_policy != "" and _active_policy != "sn":
 		_policy_timer += delta
@@ -288,22 +173,16 @@ func _process(delta: float) -> void:
 			_apply_policy(_active_policy)
 
 
-## 本地策略应用(2026-09-14):interactive 有头没有 Python RPC 轮询,四个
-## 策略按钮原先是"死"的(requested_policy 无人消费)。按下即在本地生效;
-## sq/oracle 每 POLICY_REFRESH 秒重算,dispatch 走 CentralDispatcher。
+## 本地策略应用:interactive 有头没有 Python RPC 轮询,按下即在本地生效;
+## sq/oracle 每 POLICY_REFRESH 秒重算。
 var _active_policy: String = ""
 var _policy_timer: float = 0.0
-var _dispatcher: CentralDispatcher
 const POLICY_REFRESH := 6.0  # s,动态策略重算周期(= 宏窗)
 
 func _on_policy_pressed(key: String) -> void:
 	_active_policy = key
 	_policy_name = {"sn": "sn 静态最近", "sq": "sq 最短队列",
-		"oracle": "oracle 全知绕行", "dispatch": "dispatch 中央调度"}[key]
-	if _dispatcher == null:
-		_dispatcher = CentralDispatcher.new()
-		_dispatcher.crowd_manager = crowd_manager
-		add_child(_dispatcher)
+		"oracle": "oracle 全知绕行"}[key]
 	_apply_policy(key)
 	_refresh()
 
@@ -322,9 +201,6 @@ func _apply_policy(key: String) -> void:
 					(s as EvacSign).set_target_exit(eid)
 		"oracle":
 			_apply_oracle(signs)
-		"dispatch":
-			if _dispatcher != null:
-				_dispatcher.reassign()
 
 func _nearest_exit_id(node: Node3D) -> String:
 	var best_d := INF
@@ -355,16 +231,23 @@ func _shortest_queue_exit() -> String:
 	return best
 
 func _apply_oracle(signs: Array) -> void:
-	## 全知绕行(hotspot_policies.OracleDetourPolicy 同语义):热点最近出口
-	## 视为过载,覆盖该出口的牌改指最宽的其余出口;圆心公式与 Godot 侧逐位同源。
+	## 全知绕行(hotspot_policies.OracleDetourPolicy 同语义):当前 2×2 热点块中心
+	## 最近的出口视为过载,覆盖该出口的牌改指最宽的其余出口。
 	var b := crowd_manager.station_builder
-	if not b.has_hotspot:
+	if not b.has_meta("hot_rect"):
 		for s in signs:
 			(s as EvacSign).set_target_exit(_nearest_exit_id(s))
 		return
-	var r: Rect2 = b.hotspot_region
-	var cx := r.position.x + fposmod(float(crowd_manager.seed) * 0.61803398875, 1.0) * r.size.x
-	var cz := r.position.y + fposmod(float(crowd_manager.seed) * 0.41421356237, 1.0) * r.size.y
+	var r: Rect2 = b.get_meta("hot_rect")
+	var cx := r.position.x + r.size.x * 0.5
+	var cz := r.position.y + r.size.y * 0.5
+	if crowd_manager.has_meta("spawn_components"):
+		for comp in crowd_manager.station_builder.get_meta("spawn_components"):
+			if comp.get("kind") == "hot_block":
+				var br: Rect2 = crowd_manager._hot_block_rect(comp)
+				cx = br.get_center().x
+				cz = br.get_center().y
+				break
 	var overloaded := ""
 	var old := INF
 	var spare := ""
@@ -454,23 +337,12 @@ func _set_auto_nearest_on(on: bool) -> void:
 		return
 	crowd_manager.set_meta("auto_nearest_exit", on)
 	if on:
-		# 运营模式:乘车态整体切疏散(初始分布 = 当前非均质候车分布)。
-		if crowd_manager.ops_mode:
-			crowd_manager.begin_evac_from_ops()
 		for c in crowd_manager.get_children():
 			if c is Pedestrian and not c.is_queued_for_deletion() 					and str(c.target_exit_id) == "":
 				c._fallback_to_nearest_exit()
 
 
-## 运营模式开关:开 = TrainDispatch 挂载、按时刻表流式出生乘车旅客;
-## 关 = 停时钟,已出生旅客保持当前行为(可再开,或切疏散)。
-func _set_ops_mode_on(on: bool) -> void:
-	if crowd_manager == null:
-		return
-	crowd_manager.ops_mode = on
-
-
-## 目的地连线:位置 → 当前导航目的地(nav target,可能是探索点/楔内点/出口)。
+## 目的地连线:位置 → 当前导航目的地(nav target,可能是探索点/牌前点/出口)。
 ## 每帧重建 ImmediateMesh(1000 人 × 2 顶点,量级可忽略);线沿程渐隐指示方向。
 func _set_dest_lines_on(on: bool) -> void:
 	_show_dest = on
@@ -549,13 +421,6 @@ func _refresh() -> void:
 			lines.append("%s 队列: %d" % [eid,
 				crowd_manager.exit_queues.get(eid, []).size()])
 	_metrics_label.text = "\n".join(lines)
-	if _ops_label != null:
-		if crowd_manager.ops_mode:
-			var s: Dictionary = crowd_manager.ops_stats()
-			_ops_label.text = "运营 %s | 聚集车次 %d 检票 %d | 在场 %d 上车 %d 漏车 %d" % [
-				s["clock"], s["gather"], s["checkin"], s["alive"], s["boarded"], s["missed"]]
-		else:
-			_ops_label.text = ""
 
 
 func _sim_time() -> float:

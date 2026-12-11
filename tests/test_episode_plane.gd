@@ -23,11 +23,13 @@ func _initialize() -> void:
 	_client.send_request({"id": 1, "method": "describe", "params": {}})
 	var r1: Dictionary = await _client.await_response(self)
 	var desc: Dictionary = r1.get("result", {})
-	_check(desc.get("agents", []).size() == 8, "8 agents")  # hotspot_wide 8 牌
+	var agents: Array = desc.get("agents", [])
+	var n_signs := agents.size()
+	_check(n_signs == 4, "4 agents in station_layout.json (got %d)" % n_signs)
 	_check(desc.get("exit_ids", []).size() == 4, "4 exits")
 	var obs_size: int = desc.get("obs_size", 0)
-	# hotspot_wide ns=2 ne=4 n_signs=8:obs_size 实测 204(2026-08-15 全面切 wide)。
-	_check(obs_size == 204, "obs_size == 204 (got %d)" % obs_size)
+	# ns=2 ne=4 n_signs=4: dynamic = 2+4+16+4+4+2+4+8+2+2 = 48; static = 4*(2+4+2+4+1) = 52 → 100
+	_check(obs_size == 100, "obs_size == 100 (got %d)" % obs_size)
 
 	# Let the free-running crowd spawn before any reset so the reset obs would
 	# be contaminated if queued-for-deletion pedestrians were still counted.
@@ -46,7 +48,10 @@ func _initialize() -> void:
 			dens_sum += obs2[i]
 	_check(dens_sum > 0.0, "burst reset: cohort populated (density sum > 0, got %s)" % dens_sum)
 
-	_client.send_request({"id": 3, "method": "step", "params": {"actions": {"sign_1": 0, "sign_2": 1, "sign_3": 2, "sign_4": 3, "sign_5": 0, "sign_6": 1, "sign_7": 2, "sign_8": 3}}})
+	var actions := {}
+	for i in range(agents.size()):
+		actions[String(agents[i])] = i % 4
+	_client.send_request({"id": 3, "method": "step", "params": {"actions": actions}})
 	var r3: Dictionary = await _client.await_response(self)
 	var res3: Dictionary = r3.get("result", {})
 	_check((res3.get("obs", []) as Array).size() == obs_size, "step obs size")

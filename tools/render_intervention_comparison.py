@@ -2,10 +2,11 @@
 使用多时间尺度真实采样（5 fps），不插值；点颜色 = 目标出口，黑边 = 排队，红圈 = 卡死判据。
 用法：render_intervention_comparison.py <单牌目录> <三牌目录> <布局.json> <scene_geom.json> <种子> <右侧名称> <输出目录>"""
 import json, os, subprocess, sys, numpy as np
+from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 RD, HD, LAYOUT, DIAG, SEEDS, RNAME, OUTDIR = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], [int(s) for s in sys.argv[5].split(",") if s.strip()], sys.argv[6], sys.argv[7]
 os.makedirs(OUTDIR, exist_ok=True)
-L = json.load(open(LAYOUT)); sys.path.insert(0, "/Volumes/MacSSD/Library/VibeCoding/WorldModel/Godot_LearningAgents/runs/collection_sight/geom")
+L = json.load(open(LAYOUT)); sys.path.insert(0, str(Path(__file__).resolve().parent / "geom"))
 from geom_util import load_geom
 G = load_geom(DIAG); POLYS, ZONE, DOOR, ELAB, EIDS, GREEN = G["polys"], G["ZONE"], G["DOOR"], G["ELAB"], G["EIDS"], G["GREEN"]
 FLOOR = G["floor"] or [84.0, 135.0]
@@ -73,7 +74,7 @@ def base_image(seed):
     return img
 def render(seed):
     runs = [load(RD, f"seed{seed}_rep0_t120"), load(HD, f"seed{seed}_rep0_t120")]
-    sys.path.insert(0, "/Volumes/MacSSD/Library/VibeCoding/WorldModel/Godot_LearningAgents/python")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
     from station_rl.intervention_events import response_strata
     changed = [["sign_19"], ["sign_13", "sign_16", "sign_19"]]
     responders = [len(response_strata(runs[r]["RAW"], 20.0, changed[r], "exit_s0", "exit_e1")["responded"]) for r in range(2)]

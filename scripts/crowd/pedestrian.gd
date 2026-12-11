@@ -3,14 +3,11 @@ class_name Pedestrian extends Node3D
 const SfmAvoidance := preload("res://scripts/crowd/sfm_avoidance.gd")
 ## S-tier pedestrian: Gobot model + animation + NavigationAgent3D (RVO2 avoidance).
 ## Decisions (exit choice / sign reading) tick every SimParams.DECISION_INTERVAL.
-## Sign-seeking state machine (spec 2026-08-13): SEEK (random 5m-point walk) ->
-## APPROACH (walk to nearest visible sign) -> GUIDED (read signs within control
-## radius; may re-route). forced/queued agents skip it entirely.
-## 2026-11-28: the read zone is a circle when SimParams.SIGN_COVERAGE_RADIUS > 0
-## (legacy: 20 m x ±30° double wedge), and each agent follows sign guidance at
-## most SimParams.SIGN_MAX_GUIDANCE times before ignoring further signs.
-## ponytail: hand-rolled decision tick; M5 swaps _decide() for a LimboAI behavior
-## tree (queueing/panic/following) without changing the public API.
+## Sign-seeking state machine: SEEK (random 5m-point walk) ->
+## APPROACH (walk to nearest visible sign) -> GUIDED (read signs within
+## SIGN_COVERAGE_RADIUS = 10 m circle; may re-route). Queued agents skip it.
+## Each agent follows sign guidance at most SimParams.SIGN_MAX_GUIDANCE times
+## before ignoring further signs.
 
 enum SignState { SEEK, APPROACH, GUIDED }
 
@@ -46,16 +43,12 @@ var target_exit_id: String = ""
 ## 的最近出口兜底,不是读牌;监控按此字段让 R7 区分"读牌"与"兜底"。
 var target_is_fallback: bool = false
 ## 2026-11-28:一生中按标识牌指引定下/改派出口的次数(每完成一次 +1,含第一次)。
-## 达 SimParams.SIGN_MAX_GUIDANCE 后不再听牌。兜底最近出口、自动最近出口、
-## 集中改派都不经读牌,不计。
+## 达 SimParams.SIGN_MAX_GUIDANCE 后不再听牌。兜底最近出口、自动最近出口不经读牌,不计。
 var sign_guidance_count: int = 0
 var is_running: bool = false  # read by AnimationTree advance expressions
 var is_queued: bool = false  # set by CrowdManager on FIFO join
-var forced: bool = false  # central_dispatch assigned: skip sign reading (spec 2026-08-10)
 var ped_id: int = -1  # 调试面板 ID;crowd_manager._spawn_one 顺序赋号(2026-08-15)
-## 上一物理帧的实际位移速度(RVO 避让后)。MacroObserver.observe_cells() 用它算
-## per-cell 平均流速矢量——密度图只说"人在哪",流速才说"往哪走"(WM 设计 v2 §2.2)。
-## `speed` 是期望速率标量,不含方向,且不反映避让减速。
+## 上一物理帧的实际位移速度(RVO 避让后)。`speed` 是期望速率标量,不含方向,且不反映避让减速。
 var last_velocity: Vector3 = Vector3.ZERO
 
 
@@ -79,9 +72,8 @@ var _approach_blind_t: float = 0.0       # B8:APPROACH 失牌超时(setup 按 Si
 ## B9:第一眼跟随开关。SimParams 成员必须 const(静态访问),故运行时覆盖
 ## 放在类级静态变量上,由首个 setup 读 env 设定(headless 采集每集重启进程,等效全局)。
 static var _first_sight: bool = false
-var _exit_pos: Vector3 = Vector3.ZERO    # B7:当前目标出口坐标(队列推进用)
-var _sight_read: bool = SimParams.SIGN_SIGHT_READ    # B7:视距读牌(env 覆盖)
-var _queue_advance: bool = SimParams.QUEUE_ADVANCE   # B7:队列物理前进(env 覆盖)
+var _exit_pos: Vector3 = Vector3.ZERO    # 当前目标出口坐标(队列推进用)
+var _queue_advance: bool = SimParams.QUEUE_ADVANCE   # 队列物理前进(env 覆盖)
 ## RC3:首选速度右舷侧偏(弧度)。0 = 关;见 SimParams.RVO_SIDE_BIAS_DEG。
 var _rvo_bias_rad: float = 0.0
 ## 社会力原型（沙箱实验 2026-11-29）：行人想走的速度交给 CrowdManager 的 SfmAvoidance 统一积分，
@@ -91,22 +83,7 @@ var _sfm_slow: float = 0.0
 var _sfm_move: bool = false
 var _approach_sign: Node3D = null  # nearest visible sign being approached
 var _max_guidance: int = SimParams.SIGN_MAX_GUIDANCE         # 听牌次数上限(env STATION_SIGN_MAX_GUIDANCE 覆盖)
-var _coverage_radius: float = SimParams.SIGN_COVERAGE_RADIUS  # 圆形覆盖半径(m);0 = 旧楔形口径(env 覆盖)
-
-# ---- 运营模式:车次时刻表驱动的乘车行为(2026-10-20) ----
-## boarding=true 期间跳过疏散状态机(读牌/最近出口),由 _boarding_decide
-## 驱动:聚集期条带内游走 → 检票期走向所属闸机排队(等待 manager 按闸机
-## 吸收率放行)→ 停止检票后加速赶车,开车仍未通过 = 漏车(manager 收尸)。
-var boarding := false
-var b_done := ""            # "boarded"/"missed":由 CrowdManager 写入
-var b_train: Dictionary = {}
-var b_side := "A"
-var b_strip := Rect2()
-var b_ts_name := ""
-var b_ts_pos := Vector3.ZERO
-var b_ts_rect := Rect2()
-var b_jit := Vector2.ZERO   # 闸机目标点抖动(防全员同点)
-var _b_dispatch = null      # TrainDispatch(duck-typed:无头模式类表未注册)
+var _coverage_radius: float = SimParams.SIGN_COVERAGE_RADIUS  # 圆形读牌半径(m),即读牌视距(env STATION_SIGN_COVERAGE_RADIUS 覆盖)
 
 var _bounds: Rect2 = Rect2()  # 场界(2026-09-10 越界钳回用)
 
@@ -167,19 +144,14 @@ func setup(rng: RandomNumberGenerator, tier: String = "s") -> void:
 	if ovs.is_valid_float():
 		_stuck_reassign_t = clampf(ovs.to_float(), 0.0, 600.0)
 	_stuck_pos = global_position
-	# B8:APPROACH 失牌超时默认取 SimParams(2026-09-14 裁决链开启:视距读牌
-	# 关闭后,APPROACH 见不到牌将永远困在本态,回不到 SEEK,兜底也轮不到——
-	# 实测集末 37 人全部 t=0.1 入 APPROACH 至终)。env STATION_APPROACH_BLIND
-	# 可覆盖("0"=关,对照实验)。
+	# B8:APPROACH 失牌超时默认取 SimParams(APPROACH 连续见不到牌时退回 SEEK
+	# 重新探索,避免永远困在 APPROACH 态)。env STATION_APPROACH_BLIND 可覆盖("0"=关)。
 	_approach_blind_t = SimParams.APPROACH_BLIND_TIME
 	var ovb := OS.get_environment("STATION_APPROACH_BLIND")
 	if ovb.is_valid_float():
 		_approach_blind_t = clampf(ovb.to_float(), 0.0, 600.0)
-	var ovsr := OS.get_environment("STATION_SIGN_SIGHT")
-	if ovsr != "":
-		_sight_read = ovsr != "0"
-	# 2026-11-28:听牌次数上限与圆形覆盖半径。env 未设置 = 用 SimParams 默认;
-	# "0" 分别表示"不限次数" / "回到旧楔形读牌区"(对照实验用)。
+	# 2026-11-28:听牌次数上限与圆形读牌半径。env 未设置 = 用 SimParams 默认;
+	# "0" 分别表示"不限次数" / "关闭读牌"。
 	var ovm := OS.get_environment("STATION_SIGN_MAX_GUIDANCE")
 	if ovm.is_valid_int():
 		_max_guidance = maxi(ovm.to_int(), 0)
@@ -227,67 +199,6 @@ func set_exit_target(exit_id: String, exit_pos: Vector3) -> void:
 	_exit_pos = exit_pos
 	_nav.target_position = exit_pos
 
-# ---- 运营模式:乘车行为(2026-10-20) ----
-
-func begin_boarding(t: Dictionary, side: String, dispatch) -> void:
-	boarding = true
-	b_train = t
-	b_side = side
-	_b_dispatch = dispatch
-	b_strip = dispatch.strip_for(int(t["gate"]), side)
-	var ts: Dictionary = dispatch.turnstile_for(int(t["gate"]), side)
-	b_ts_name = str(ts.get("name", ""))
-	b_ts_pos = ts.get("pos", global_position)
-	var tr: Rect2 = ts.get("rect", Rect2(global_position.x - 1.0, global_position.z - 1.0, 2.0, 2.0))
-	b_ts_rect = tr
-	b_jit = Vector2(_rng.randfn(0.0, 1.2), _rng.randfn(0.0, 1.2))
-	speed = 0.85          # 候车漫步速度
-	target_exit_id = ""   # 乘车态:不参与疏散逻辑/出口队列
-	_sign_state = SignState.SEEK
-	_pick_wander_target()
-
-
-## 疏散触发:乘车态整体切回疏散(SEEK 读牌/最近出口),初始分布即当前
-## 非均质候车分布——这是运营模式存在的意义。
-func stop_boarding() -> void:
-	boarding = false
-	speed = 1.4
-	_frozen_t = 0.0
-	_nav.target_position = global_position
-
-
-func _boarding_decide() -> void:
-	if _b_dispatch == null:
-		return
-	_frozen_t = 0.0   # 候车站立/游走不是卡死,禁用传送兜底
-	var m: float = _b_dispatch.ops_min
-	if m >= float(b_train.get("dep_min", 0.0)):
-		return     # 已开车:等 manager 漏车收尸,不再导航
-	if m >= float(b_train.get("stop", 0.0)):
-		speed = 1.9   # 停止检票后狂奔
-	elif m >= float(b_train.get("checkin", 0.0)):
-		speed = 1.25
-	else:
-		speed = 0.85
-	if m >= float(b_train.get("checkin", 0.0)):
-		_nav.target_position = b_ts_pos + Vector3(b_jit.x, 0.0, b_jit.y)
-		return
-	if _nav.is_navigation_finished():
-		_pick_wander_target()
-
-
-func _pick_wander_target() -> void:
-	var r := b_strip
-	var p := Vector3(_rng.randf_range(r.position.x, r.end.x), 0.0,
-			_rng.randf_range(r.position.y, r.end.y))
-	_nav.target_position = _navmesh_projected(p)
-
-
-func _in_ts_rect() -> bool:
-	return global_position.x > b_ts_rect.position.x - 0.4 \
-			and global_position.x < b_ts_rect.end.x + 0.4 \
-			and global_position.z > b_ts_rect.position.y - 0.4 \
-			and global_position.z < b_ts_rect.end.y + 0.4
 func _ready() -> void:
 	# 2026-11-07: CORRIDORFUNNEL(0) = 漏斗算法,路径紧贴障碍转角(经典 A* 表现);
 	# EDGECHANNEL(1,旧) = 边通道,路径被拉直成公共走廊导致人群汇集。
@@ -529,12 +440,6 @@ func _decide() -> void:
 		if _queue_advance and _nav.is_navigation_finished():
 			_nav.target_position = _exit_pos
 		return
-	if forced:
-		return  # dispatched (central) agents never seek signs
-	# 运营模式乘车脑(2026-10-20):候车/检票/赶车,不走读牌状态机。
-	if boarding:
-		_boarding_decide()
-		return
 	# 自动最近出口模式(2026-10-18 用户裁决):持续朝"当前直线最近出口"走,
 	# 跳过读牌状态机。带 2 m 滞回——新出口须比当前目标近 2 m 以上才切换,
 	# 防止等距线附近来回横跳;目标点仍走哈希链采样(同种子可复现)。
@@ -600,17 +505,7 @@ func _decide() -> void:
 				return
 			var sign := _nearest_visible_sign()
 			if sign != null:
-				# B7 视距读牌(2026-09-14 裁决:R7"楔形外读牌=0"按字面验收,
-				# SIGN_SIGHT_READ 默认关):开时看见牌即获知并直奔出口;关时
-				# 恢复 spec 2026-08-13 状态机——看见牌只走近(APPROACH),
-				# 楔形内才获知出口。
-				if _sight_read and sign_compliant \
-						and not str(sign.target_exit).is_empty() \
-						and _can_follow_sign():
-					_apply_exit(str(sign.target_exit))
-					_sign_state = SignState.GUIDED
-					_approach_sign = null
-					return
+				# 看见牌只走近(APPROACH),进入 10 m 圆(SIGN_COVERAGE_RADIUS)才读牌。
 				_enter_approach(sign)
 				return
 			elif _nav.is_navigation_finished():
@@ -618,13 +513,6 @@ func _decide() -> void:
 		SignState.APPROACH:
 			var sign := _nearest_visible_sign()
 			if sign != null:
-				# B7 视距读牌:可见牌换目标时立即改派(不必走进控制半径)。
-				# RC2(第 3 轮):同 SEEK——导航终点走出口 marker,不落牌位。
-				if _sight_read and sign_compliant \
-						and not str(sign.target_exit).is_empty() \
-						and str(sign.target_exit) != target_exit_id \
-						and _can_follow_sign():
-					_apply_exit(str(sign.target_exit))
 				# G-C(2026-09-10)重目标迟滞:两牌可见时"每拍改派最近"会让等距
 				# 附近的 agent 左右翻转(nav 目标每拍重设=踱步)。仅当新最近牌
 				# 比当前 approach 牌近 ≥1.0 m 才改派,否则保持当前牌与路径。
@@ -644,7 +532,7 @@ func _decide() -> void:
 				# 既不回 SEEK 也不触发 SEEK 里的兜底(兜底只覆盖 SEEK)。
 				# 行人走到牌的投影点站定后即使视野恢复也无逃逸路径。
 				# 修复:连续 _approach_blind_t 秒看不到牌 -> 退回 SEEK
-				# (随机探索,给兜底/视距读牌重新机会)。flag 默认关。
+				# (随机探索,给兜底/重新发现读牌机会)。
 				_approach_blind += _decision_interval()
 				if _approach_blind_t > 0.0 and _approach_blind >= _approach_blind_t:
 					_approach_blind = 0.0
@@ -653,7 +541,7 @@ func _decide() -> void:
 					_nav.target_position = global_position
 					return
 			if _approach_sign != null and _in_read_zone(_approach_sign):
-				_enter_guided()  # 板面正前方可读楔形区内 -> 读牌
+				_enter_guided()  # 进入 10 m 圆形读牌区 -> 读牌
 		SignState.GUIDED:
 			_read_sign()  # existing read-and-possibly-re-route behavior
 			# 逃逸(2026-08-15):读完仍无出口且已走到目标点(= 停在牌下不动),退回 SEEK
@@ -728,10 +616,8 @@ func _fallback_to_nearest_exit() -> void:
 func _enter_approach(sign: Node3D) -> void:
 	_sign_state = SignState.APPROACH
 	_approach_sign = sign
-	# R7 裁决链(2026-09-14):可读区是板轴 ±30° 双面楔形——径直走向牌位会
-	# 被人流挡停在牌的侧面(90° 超出楔形),看得见却永远读不到,且"看得见"
-	# 令 B8 盲计时清零、兜底轮不到(实测 43 人困于此至集末)。改为走向牌轴上
-	# 朝向行人一侧的楔内点(距牌 2.5 m),到位即入楔可读。
+	# 走向牌轴上朝向行人一侧、距牌 2.5 m 的点:避免径直撞向牌面被人流挡停,
+	# 到位即进入 10 m 圆形读牌区可读。
 	var axis := -sign.global_transform.basis.z
 	axis.y = 0.0
 	axis = axis.normalized()
@@ -825,7 +711,7 @@ func _read_sign() -> void:
 	# 现在也有疏散归宿。flag 默认关 = 旧口径逐位不变。
 	# 2026-09-14 用户裁决:可读牌多块时以**距离最近**者为准(读牌选择规则
 	# 统一为近优先,与 SEEK 发现/APPROACH 逼近同口径),不再按场景顺序取
-	# 第一块目标不同的牌——多牌楔形重叠时"顺序第一"会系统性偏向某块牌。
+	# 第一块目标不同的牌——统一按最近牌为准,避免"顺序第一"系统性偏向某块牌。
 	if not sign_compliant:
 		if not first_sight_static() or not target_exit_id.is_empty():
 			return
@@ -859,43 +745,22 @@ func _read_sign() -> void:
 			last_read_sign_id = str(best.name)
 			_apply_exit(new_exit)
 
-## 读牌可及区(2026-09-10):牌面正前方/正后方双面楔形——距离 <= 可读距离
-## (100 x 字高),与板轴夹角 <= 半角(30 度)。悬挂导向牌双面可读。
-## 2026-11-28:圆形覆盖半径 > 0 时改为"以牌为圆心、半径内可读",不分朝向。
+## 读牌可及区(2026-11-28 用户设定):以牌为圆心、半径 _coverage_radius(默认 10 m)
+## 的圆形范围即读牌视距,不分朝向;半径 <= 0 表示关闭读牌。
 func _in_read_zone(s: Node) -> bool:
+	if _coverage_radius <= 0.0:
+		return false
 	var to_p: Vector3 = global_position - s.global_position
 	to_p.y = 0.0
-	if _coverage_radius > 0.0:
-		return to_p.length() <= _coverage_radius
-	if to_p.length() > SimParams.SIGN_READ_DISTANCE:
-		return false
-	var axis: Vector3 = -s.global_transform.basis.z
-	axis.y = 0.0
-	axis = axis.normalized()
-	if to_p.length() < 0.01:
-		return true
-	return absf(axis.dot(to_p.normalized())) >= cos(deg_to_rad(SimParams.SIGN_READ_HALF_ANGLE))
+	return to_p.length() <= _coverage_radius
 
-## 读牌可达性:可读区内 + 视线不被墙挡住(不看朝向)。见 _read_sign 注释。
+## 读牌可达性:可读圆内 + 视线不被墙挡住(不看朝向)。见 _read_sign 注释。
 func _sign_readable(s: Node, eye: Vector3) -> bool:
 	if not _in_read_zone(s):
 		return false
 	if _tier == "m" and not SimParams.M_TIER_OCCLUSION_RAYCAST:
 		return true  # M-tier 性能开关:跳过 raycast(与 _sign_visible 同口径)
 	return s.has_clear_line_of_sight(eye)
-
-## RP6(2026-09-28): 目标出口中途关闭(仅 --exit-closure 启用才会被调用)。
-## 清排队态、弃目标、回 SEEK——走正常找牌管线选一个仍开着的出口。
-## forced(central dispatch)行人不动,归 dispatcher 管(RP6 臂不用它)。
-func on_exit_closed() -> void:
-	is_queued = false
-	if forced:
-		return
-	_sign_state = SignState.SEEK
-	target_exit_id = ""
-	target_is_fallback = false
-	_approach_sign = null
-	_nav.target_position = global_position
 
 ## 出口目标点:在出口采样域(exit_sample_rect,构建时裁剪为 区域脚印 ∩
 ## 地板内缩,保证全可达,2026-10-18 用户裁决)内取随机点并投影回 navmesh;

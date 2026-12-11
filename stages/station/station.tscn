@@ -1,11 +1,8 @@
-[gd_scene load_steps=13 format=3]
+[gd_scene load_steps=9 format=3]
 
 [ext_resource type="Script" path="res://scripts/station/station_builder.gd" id="1_builder"]
 [ext_resource type="Script" path="res://scripts/crowd/crowd_manager.gd" id="2_crowd"]
 [ext_resource type="PackedScene" path="res://scenes/pedestrian.tscn" id="3_ped"]
-[ext_resource type="PackedScene" uid="uid://d3jmvfh63xfdy" path="res://scenes/player.tscn" id="4_player"]
-[ext_resource type="PackedScene" uid="uid://ye3ld18bdm6q" path="res://scenes/camera_controller.tscn" id="5_cam"]
-[ext_resource type="Script" uid="uid://cunpdbp4xupt8" path="res://scripts/input_controller.gd" id="6_input"]
 [ext_resource type="Script" path="res://scripts/semantic/station_semantics.gd" id="7_sem"]
 [ext_resource type="Script" path="res://scripts/rl/episode_controller.gd" id="8_epc"]
 
@@ -48,13 +45,6 @@ environment = SubResource("env")
 transform = Transform3D(0.5000001, -0.75, 0.4330126, 2.7805946e-08, 0.49999994, 0.8660255, -0.8660254, -0.4330128, 0.25000006, 0, 10, 0)
 shadow_enabled = true
 
-[node name="InputController" type="Node" parent="." node_paths=PackedStringArray("camera")]
-script = ExtResource("6_input")
-camera = NodePath("../OrbitalCamera/SpringArm/Camera")
-
-[node name="Player" parent="." node_paths=PackedStringArray("input_controller") instance=ExtResource("4_player")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 20)
-input_controller = NodePath("../InputController")
-
-[node name="OrbitalCamera" parent="." node_paths=PackedStringArray("target_to_follow") instance=ExtResource("5_cam")]
-target_to_follow = NodePath("../Player")
+[node name="Camera3D" type="Camera3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 0.5, 0.8660254, 0, -0.8660254, 0.5, 0, 45, 65)
+current = true

@@ -31,9 +31,14 @@ func _initialize() -> void:
 		var domain: Rect2 = builder.get_meta("spawn_domain")
 		_check(builder.spawn_zones.size() == 1 and builder.spawn_zones[0].is_equal_approx(domain),
 				"user SpawnZone must also replace spawn_zones")
-		_check(builder.spawn_zone_weights.size() == 1 \
-				and is_equal_approx(builder.spawn_zone_weights[0], maxf(domain.get_area(), 1.0)),
-				"SpawnZone weight must match its area")
+		if builder.has_meta("spawn_components"):
+			# 默认 hot_block.json 覆盖出生区权重为 1.0,分量权重在 spawn_components 中
+			_check(builder.spawn_zone_weights == [1.0],
+					"JSON override spawn_zone weight must be 1.0")
+		else:
+			_check(builder.spawn_zone_weights.size() == 1 \
+					and is_equal_approx(builder.spawn_zone_weights[0], maxf(domain.get_area(), 1.0)),
+					"SpawnZone weight must match its area")
 	for marker in builder.exits.values():
 		_check(marker.has_meta("exit_zone_rect"), "%s needs exit_zone_rect" % marker.name)
 		_check(marker.has_meta("exit_sample_rect"), "%s needs exit_sample_rect" % marker.name)

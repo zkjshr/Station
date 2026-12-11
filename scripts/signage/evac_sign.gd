@@ -6,9 +6,6 @@ class_name EvacSign extends Node3D
 @export var sign_id: String = ""
 @export var target_exit: String = "" : set = _set_target_exit
 @export var view_distance: float = SimParams.SIGN_VIEW_DISTANCE
-## 可读/视认楔形的可视化距离(数值按规范资料口径固定;HUD 开关只控显示)。
-@export var read_distance: float = SimParams.SIGN_READ_DISTANCE
-@export var detect_distance: float = SimParams.SIGN_DETECT_DISTANCE
 @export var view_half_angle_deg: float = SimParams.SIGN_VIEW_HALF_ANGLE_DEG
 
 const PANEL_HEIGHT: float = 2.5
@@ -19,71 +16,6 @@ func _ready() -> void:
 	add_to_group("evac_signs")
 	if _label != null:
 		_label.text = target_exit
-	_build_range_wedges()
-
-## 可读范围楔形可视化(2026-09-10):板轴两侧正前/正后双面扇形。
-## 实心绿 = 可读区(可读距离, 100x字高);淡黄 = 视认区(250x字高)。
-## 显示与否由 demo_hud 的"可见范围显示"开关控制(2026-09-14 用户裁决:
-## 可见范围数值按规范口径固定,开关只管场景中的显示效果)。
-## ImmediateMesh 生成,只在有头/编辑器显示(纯视觉,无碰撞,不参与烘焙)。
-func _build_range_wedges() -> void:
-	if DisplayServer.get_name() == "headless":
-		return
-	var mesh := ImmediateMesh.new()
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.vertex_color_use_as_albedo = true   # 顶点色必须开,否则楔形不可见
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_wedge(mesh, read_distance, SimParams.SIGN_READ_HALF_ANGLE,
-			Color(0.15, 0.8, 0.3, 0.20), mat)
-	_wedge(mesh, detect_distance, SimParams.SIGN_READ_HALF_ANGLE,
-			Color(0.9, 0.8, 0.2, 0.07), mat)
-	var mi := MeshInstance3D.new()
-	mi.name = "RangeWedge"
-	mi.mesh = mesh
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(mi)
-	_apply_wedge_visibility()
-
-## 楔形显示开关(demo_hud 组播调用);对新增牌同样生效。
-func _apply_wedge_visibility() -> void:
-	var w := get_node_or_null("RangeWedge")
-	if w != null:
-		w.visible = wedges_visible
-
-var wedges_visible: bool = true
-
-func set_wedges_visible(v: bool) -> void:
-	wedges_visible = v
-	_apply_wedge_visibility()
-
-func _wedge(mesh: ImmediateMesh, depth: float, half_deg: float, col: Color,
-		mat: Material) -> void:
-	var axis := -global_transform.basis.z
-	axis.y = 0.0
-	axis = axis.normalized()
-	var side := axis.cross(Vector3.UP).normalized()
-	var half := deg_to_rad(half_deg)
-	var d := depth
-	var pts := [
-		[axis * d + side * d * tan(half), col],
-		[axis * d - side * d * tan(half), col],
-		[-axis * d + side * d * tan(half), col],
-		[-axis * d - side * d * tan(half), col],
-	]
-	mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES, mat)
-	for k in [0, 2]:  # 前楔 / 后楔
-		var a: Vector3 = pts[k][0]
-		var b: Vector3 = pts[(k + 1) % 4][0]
-		var c: Vector3 = pts[(k + 2) % 4][0]
-		for v in [a, b, c]:
-			mesh.surface_set_color(pts[k][1])
-			mesh.surface_add_vertex(Vector3(v.x, 0.08, v.z))
-		for v in [a, c, Vector3.ZERO]:
-			mesh.surface_set_color(pts[k][1])
-			mesh.surface_add_vertex(Vector3(v.x, 0.08, v.z))
-	mesh.surface_end()
 
 func _set_target_exit(v: String) -> void:
 	target_exit = v
@@ -120,7 +52,7 @@ func is_visible_from(observer_pos: Vector3, observer_forward: Vector3) -> bool:
 	return has_clear_line_of_sight(observer_pos)
 
 ## Occlusion only (no cone, no distance): is the panel in direct line of sight?
-## 供读牌用——朝向限制已于 2026-08-15 取消(用户决策),但遮挡保留:隔墙读不到牌。
+## 供发现/读牌遮挡检测用——读牌范围只看 10 m 圆(SIGN_COVERAGE_RADIUS),不看朝向。
 func has_clear_line_of_sight(observer_pos: Vector3) -> bool:
 	var query := PhysicsRayQueryParameters3D.create(observer_pos, _panel_world_pos())
 	query.collision_mask = 0b1

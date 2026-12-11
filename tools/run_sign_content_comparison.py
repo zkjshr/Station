@@ -1,4 +1,11 @@
-"""同训练布局的标识显示内容对照采集与汇总。"""
+"""同布局下不同标识牌策略的对照采集与汇总(无世界模型依赖)。
+
+指标直接从标准回合 NPZ 的宏观观测 obs 读取:
+- 逐出口队列 = obs[exit_queue_lo : exit_queue_lo + ne] × max_ped
+- 累计疏散比例 = obs[exit_evac_lo + ne]
+- 空间峰值密度 = max(obs[:ns])
+初始状态一致性用各方案首帧 obs 逐位比对。
+"""
 from __future__ import annotations
 
 import argparse
@@ -10,13 +17,11 @@ from pathlib import Path
 import numpy as np
 
 from station_rl.collect_data import collect
-from station_rl.hongqiao_design import episode_metrics, same_initial_state
-from station_rl.layout_encoder import layout_meta, load_layout
+from station_rl.layout_utils import layout_meta, load_layout
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_LAYOUT = ROOT / "runs/collection_v2/mesh_layout.json"
+DEFAULT_LAYOUT = ROOT / "runs/collection_sight/layouts_v11s/hot_block.json"
 DEFAULT_SCENE = "stages/station/station_train.tscn"
-DEFAULT_WM = ROOT / "runs/collection_v2/models_zs4aug_scalegate_s42/checkpoint_it20000.pt"
 T_CRITICAL_BY_DF = {
     1: 12.706204736, 2: 4.302652730, 3: 3.182446305,
     4: 2.776445105, 5: 2.570577636, 6: 2.446911851,
@@ -29,7 +34,6 @@ T_CRITICAL_BY_DF = {
     25: 2.059538553, 26: 2.055529439, 27: 2.051830516,
     28: 2.048407142, 29: 2.045229642, 30: 2.042272456,
 }
-T_CRITICAL = T_CRITICAL_BY_DF[4]
 
 
 def _file_sha256(path):
@@ -45,20 +49,14 @@ def comparison_protocol(layout_path, scene, scheme, seed, max_ped,
     layout = os.path.abspath(os.fspath(layout_path))
     scene = os.fspath(scene)
     scene_path = scene if os.path.isabs(scene) else str(ROOT / scene)
-    dynamic = scheme.startswith("wm_dynamic@")
-    checkpoint = os.path.abspath(scheme.split("@", 1)[1]) if dynamic else None
     return {
-        "protocol_version": 1,
+        "protocol_version": 2,
         "layout": layout, "layout_sha256": _file_sha256(layout),
         "scene": scene, "scene_sha256": _file_sha256(scene_path),
         "scheme": scheme, "seed": int(seed), "max_pedestrians": int(max_ped),
         "time_scale": float(time_scale),
         "max_episode_time": float(max_episode_time),
         "action_repeat": 3, "cell": "eval_only",
-        "replan_macro_steps": 4 if dynamic else None,
-        "wm_horizon_macro_steps": 10 if dynamic else None,
-        "wm_checkpoint": checkpoint,
-        "wm_checkpoint_sha256": _file_sha256(checkpoint) if dynamic else None,
     }
 
 
@@ -105,6 +103,57 @@ def threshold_statistics(values):
     return out
 
 
+def _time_at(cumulative, threshold, time_s, end_time):
+    hit = np.flatnonzero(cumulative >= threshold - 1e-9)
+    if len(hit) == 0:
+        return f">{end_time:g}s"
+    return float(time_s[int(hit[0])])
+
+
+def episode_metrics_from_obs(obs, length: int, meta: dict, max_ped: float,
+                             macro_seconds: float = 6.0) -> dict:
+    ns, ne, n_signs = int(meta["n_spaces"]), int(meta["n_exits"]), int(meta["n_signs"])
+    queue_lo = ns
+    evac_lo = ns + ne + n_signs * ne + n_signs
+    n = min(int(length) + 1, obs.shape[0])
+    seq = np.asarray(obs[:n], dtype=np.float64)
+    cumulative = seq[:, evac_lo + ne]
+    queues = seq[:, queue_lo:queue_lo + ne] * float(max_ped)
+    density = seq[:, :ns].max(axis=-1) if ns > 0 else np.zeros(n)
+    time_s = np.arange(n, dtype=np.float64) * float(macro_seconds)
+    end_time = float(time_s[-1])
+    final_ratio = float(cumulative[-1])
+    shares = queues[-1] / max(float(queues[-1].sum()), 1.0)
+    return {
+        "final_people": final_ratio * float(max_ped),
+        "final_ratio": final_ratio,
+        "time_to_50": _time_at(cumulative, 0.5, time_s, end_time),
+        "time_to_80": _time_at(cumulative, 0.8, time_s, end_time),
+        "time_to_90": _time_at(cumulative, 0.9, time_s, end_time),
+        "max_queue_people": float(queues.max()) if queues.size else 0.0,
+        "max_density": float(density.max()),
+        "exit_hhi": float((shares ** 2).sum()) if queues.size else 0.0,
+        "remaining_people_estimate": float(max_ped * max(0.0, 1.0 - final_ratio)),
+        "curve": {"time_s": time_s.tolist(), "evac_ratio": cumulative.tolist()},
+    }
+
+
+def same_initial_state(npz_paths: list[str]) -> bool:
+    if len(npz_paths) < 2:
+        raise ValueError("初始状态配对至少需要两个NPZ")
+    initial = None
+    for path in npz_paths:
+        with np.load(path, allow_pickle=True) as data:
+            row = np.asarray(data["obs"][0, 0])
+            if "obs_size_per_episode" in data:
+                row = row[:int(data["obs_size_per_episode"][0])]
+        if initial is None:
+            initial = row
+        elif not np.array_equal(initial, row):
+            return False
+    return True
+
+
 def expected_meta(layout_path, scheme, seed, max_ped, scene=DEFAULT_SCENE,
                   time_scale=4.0, max_episode_time=900.0):
     layout = os.path.abspath(os.fspath(layout_path))
@@ -142,7 +191,7 @@ def collect_scheme(outdir, layout, scene, scheme, seed, max_ped, time_scale,
         return npz
     collect(str(npz), layout_paths=[layout], episodes_per=1, seed=seed,
             max_pedestrians=max_ped, base_port=base_port, policies=[scheme], T=200,
-            n_instances=1, action_repeat=3, record_cells=True, cell="eval_only",
+            n_instances=1, action_repeat=3, cell="eval_only",
             scene_path=scene, time_scale=time_scale,
             max_episode_time=max_episode_time)
     _stamp_protocol(npz.with_suffix(".meta.json"), layout, scene, scheme, seed,
@@ -159,6 +208,8 @@ def summarize_schemes(outdir, schemes, seeds, layout=DEFAULT_LAYOUT,
     output = {"schemes": {}}
     pairing = {}
     records_by_scheme = {}
+    meta = layout_meta(load_layout(layout))
+    macro_seconds = 2.0 * 3  # DECISION_PERIOD(2 s) × action_repeat(3)
     for scheme in schemes:
         records = []
         for seed in seeds:
@@ -169,9 +220,9 @@ def summarize_schemes(outdir, schemes, seeds, layout=DEFAULT_LAYOUT,
                                     seed, max_ped, scene, time_scale, max_episode_time)
             with np.load(path, allow_pickle=True) as data:
                 length = int(data["length"][0])
-                metrics = episode_metrics(data["cells_raster"][0, :length + 1],
-                                          data["cells_exits"][0, :length + 1],
-                                          max_ped=max_ped, macro_seconds=6)
+                metrics = episode_metrics_from_obs(
+                    data["obs"][0], length, meta, max_ped=max_ped,
+                    macro_seconds=macro_seconds)
             records.append({"seed": seed, "npz": str(path.resolve()), "metrics": metrics})
         records_by_scheme[scheme] = records
         output["schemes"][scheme] = {
@@ -179,17 +230,14 @@ def summarize_schemes(outdir, schemes, seeds, layout=DEFAULT_LAYOUT,
             "statistics": {
                 key: ci95([r["metrics"][key] for r in records])
                 for key in ("final_people", "final_ratio", "max_queue_people",
-                            "max_density", "exposure_gt2_people_seconds",
-                            "exit_hhi", "remaining_people_estimate")
+                            "max_density", "exit_hhi", "remaining_people_estimate")
             },
         }
         output["schemes"][scheme]["thresholds"] = {
             key: threshold_statistics([r["metrics"][key] for r in records])
             for key in ("time_to_50", "time_to_80", "time_to_90")
         }
-    reference = {
-        row["seed"]: row for row in records_by_scheme["static_nearest"]
-    }
+    reference = {row["seed"]: row for row in records_by_scheme["static_nearest"]}
     for scheme, records in records_by_scheme.items():
         for other in records:
             baseline = reference[other["seed"]]
@@ -204,40 +252,11 @@ def summarize_schemes(outdir, schemes, seeds, layout=DEFAULT_LAYOUT,
     return output
 
 
-def load_wm_traces(outdir, schemes, seeds):
-    outdir = Path(outdir)
-    traces = []
-    for scheme in schemes:
-        if not scheme.startswith("wm_dynamic@"):
-            continue
-        for seed in seeds:
-            path = outdir / "schemes" / f"wm_dynamic_s{seed}.wm_choices.json"
-            if not path.is_file():
-                raise FileNotFoundError(path)
-            records = json.loads(path.read_text())
-            if len(records) != 1:
-                raise ValueError(f"WM trace 应恰好一条 episode: {path}")
-            trace = records[0]
-            if trace.get("scheme") != scheme:
-                raise ValueError(f"WM trace scheme 不一致: {path}")
-            if int(trace.get("seed", -1)) != int(seed):
-                raise ValueError(f"WM trace seed 不一致: {path}")
-            choices = trace.get("choices")
-            if not isinstance(choices, list) or not choices:
-                raise ValueError(f"WM trace 缺少重选记录: {path}")
-            steps = [int(choice["macro_step"]) for choice in choices]
-            if steps != list(range(0, 4 * len(choices), 4)):
-                raise ValueError(f"WM trace 重选宏步不连续: {path}")
-            traces.append(trace)
-    return traces
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--layout", default=str(DEFAULT_LAYOUT))
     parser.add_argument("--scene", default=DEFAULT_SCENE)
-    parser.add_argument("--wm", default=str(DEFAULT_WM))
-    parser.add_argument("--skip-wm", action="store_true")
+    parser.add_argument("--schemes", default="static_nearest,balanced,rule")
     parser.add_argument("--seeds", default="0,5,17,42,888")
     parser.add_argument("--max-ped", type=int, default=500)
     parser.add_argument("--time-scale", type=float, default=4.0)
@@ -247,12 +266,10 @@ def main():
     parser.add_argument("--summarize-only", action="store_true")
     args = parser.parse_args()
     seeds = [int(x) for x in args.seeds.split(",") if x.strip()]
-    if not seeds:
-        raise SystemExit("至少一个环境种子")
+    schemes = [s.strip() for s in args.schemes.split(",") if s.strip()]
+    if not seeds or not schemes:
+        raise SystemExit("至少一个环境种子与一个策略")
     outdir = Path(args.out).parent
-    schemes = ["static_nearest", "balanced", "rule"]
-    if not args.skip_wm:
-        schemes.append(f"wm_dynamic@{Path(args.wm).resolve()}")
     if not args.summarize_only:
         for scheme in schemes:
             for seed in seeds:
@@ -264,15 +281,10 @@ def main():
                             args.max_ped, args.time_scale, args.max_episode_time)
     out["protocol"] = {
         "layout": str(Path(args.layout).resolve()), "scene": args.scene,
-        "seeds": seeds, "max_pedestrians": args.max_ped,
+        "schemes": schemes, "seeds": seeds, "max_pedestrians": args.max_ped,
         "time_scale": args.time_scale, "max_episode_time": args.max_episode_time,
         "action_repeat": 3, "cell": "eval_only",
-        "wm": str(Path(args.wm).resolve()) if not args.skip_wm else None,
-        "replan_macro_steps": 4, "wm_horizon_macro_steps": 10,
     }
-    traces = load_wm_traces(outdir, schemes, seeds)
-    (outdir / "wm_candidates.json").write_text(
-        json.dumps(traces, ensure_ascii=False, indent=1))
     Path(args.out).write_text(json.dumps(out, ensure_ascii=False, indent=1))
     print("SUMMARY_DONE", args.out)
 

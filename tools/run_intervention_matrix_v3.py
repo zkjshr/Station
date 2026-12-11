@@ -8,7 +8,7 @@ import time
 import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
-DEFAULT_SANDBOX = REPO / "runs/rvo_sfm_deterministic_20261130/_sandbox"
+DEFAULT_SANDBOX = REPO
 FAMILIES = ("time10_single19", "time35_single19", "multi_seq", "reverse_single5",
             "reverse_covered", "multi_seq_covered", "reverse_w2_n3", "reverse_s0_n3")
 
@@ -25,7 +25,7 @@ def events_for_arm(events, arm):
 
 
 def resolve_run_layout(args):
-    layout = args.layout if args.layout is not None else args.sandbox / "runs/collection_sight/layouts_v11/hot_block.json"
+    layout = args.layout if args.layout is not None else args.sandbox / "runs/collection_sight/layouts_v11s/hot_block.json"
     layout = layout.resolve()
     if args.pedestrians <= 0:
         raise ValueError("pedestrians must be positive")
@@ -71,7 +71,7 @@ def main():
         validate_scheduled_actions,
     )
     from station_rl.sign_perception import sign_perception
-    from station_rl.sign_response import load_rows, paired_prefix_equal
+    from station_rl.intervention_events import load_rows, paired_prefix_equal
     if not Path(collect_data.__file__).resolve().is_relative_to(args.sandbox):
         raise RuntimeError("collect_data must come from sandbox")
     geometry = json.loads(layout.read_text())

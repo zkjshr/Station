@@ -16,8 +16,7 @@ func _initialize() -> void:
 	var scene: Node = load("res://stages/station/station.tscn").instantiate()
 	root.add_child(scene)
 	_mgr = scene.get_node("CrowdManager")
-	_mgr.spawn_rate = 30.0
-	# burst 布局:_physics_process 不再 trickle spawn,须 reset 预填充 cohort。
+	# burst 布局:须 reset 预填充 cohort。
 	await physics_frame  # 等 navmesh 首同步,spawn 取样要用
 	await physics_frame
 	_mgr.reset(0)

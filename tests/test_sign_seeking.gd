@@ -1,8 +1,8 @@
 extends SceneTree
 ## Usage: godot --headless --path . --script tests/test_sign_seeking.gd
-## Sign-seeking state machine (spec 2026-08-13): no visible sign -> SEEK random
-## 5m-point walk; visible but outside control radius -> APPROACH nearest; inside
-## 30m control radius -> GUIDED (read sign, adopt target). forced/queued skip it.
+## Sign-seeking state machine: no visible sign -> SEEK random 5m-point walk;
+## visible but outside 10 m read circle -> APPROACH nearest; inside 10 m read
+## circle -> GUIDED (read sign, adopt target). Queued agents skip it.
 
 var _failed := false
 var _mgr: CrowdManager
@@ -28,7 +28,7 @@ func _initialize() -> void:
 	# 受控牌:face -Z(默认朝向,指向 z 减小方向),目标 exit_south_a
 	_sign = EvacSign.new()
 	_sign.name = "ctrl_sign"
-	_sign.target_exit = "exit_south"  # hotspot_wide 出口 id(无 _a 后缀)
+	_sign.target_exit = "exit_south_a"  # hotspot_wide 出口 id(无 _a 后缀)
 	scene.add_child(_sign)
 	_sign.global_position = Vector3(0, 0, 200)  # 初始 200m 外,绝对不可见
 	# 行人:手动放入,位置/朝向可控。ped 在 (0,0,0),rotation.y=PI → forward=+Z,
@@ -52,11 +52,9 @@ func _initialize() -> void:
 	_check(tgt.distance_to(Vector3(0, 0, 0)) <= SimParams.EXPLORE_STEP_RADIUS + 0.5,
 		"A) SEEK picks a random point within %dm (got dist=%.1f)" % [SimParams.EXPLORE_STEP_RADIUS, tgt.distance_to(Vector3(0, 0, 0))])
 
-	# B) 牌可见但在可读楔形外(20m<dist<40m)-> APPROACH 朝牌走(2026-09-14
-	#    裁决:R7"楔形外读牌=0"按字面验收,视距读牌关,恢复 spec 2026-08-13
-	#    状态机:看见牌走近,楔形内才获知出口)。
-	#    hotspot_wide 有对称柱子阵列(x=±20/±50,z∈{-5,15});牌放 x=15(<柱左缘19.25),
-	#    (15,0,28),dist=sqrt(15²+28²)=31.8 ∈(20,40),视线 x≤15 不碰柱、避开遮挡。
+	# B) 牌可见但在 10 m 读牌圆外(10m<dist<40m)-> APPROACH 朝牌走:
+	#    看见牌只走近,进入 10 m 圆才获知出口。
+	#    牌放 (15,0,28),dist=sqrt(15²+28²)=31.8 ∈(10,40),视线不碰柱、避开遮挡。
 	var b_pos := Vector3(15, 0, 28)
 	_sign.global_position = b_pos
 	_sign.look_at(Vector3(_ped.global_position.x, b_pos.y, _ped.global_position.z))  # 牌 face(-Z)转向 ped
@@ -65,34 +63,27 @@ func _initialize() -> void:
 	_check(_ped._sign_state == Pedestrian.SignState.APPROACH,
 		"B) visible-but-outside-wedge -> APPROACH (got %d)" % _ped._sign_state)
 	_check(_ped._approach_sign == _sign, "B) approaching the nearest visible sign")
-	# R7 裁决链(2026-09-14):APPROACH 目标 = 牌轴上朝行人一侧的楔内点
-	# (距牌 2.5 m),不是牌位——径直走向牌位会停在牌侧面(楔形外)永不读。
+	# R7:APPROACH 目标 = 牌轴上朝行人一侧、距牌 2.5 m 的点,到位即入 10 m 圆可读。
 	var to_ped := _ped.global_position - b_pos
 	to_ped.y = 0.0
 	var expect_stand := b_pos + to_ped.normalized() * 2.5
 	_check(_ped._nav.target_position.distance_to(expect_stand) < 0.6,
-		"B) nav target = on-axis in-wedge stand point 2.5m from sign (got dist=%.2f)" % _ped._nav.target_position.distance_to(expect_stand))
+		"B) nav target = stand point 2.5m from sign (got dist=%.2f)" % _ped._nav.target_position.distance_to(expect_stand))
 
-	# C) 进入可读楔形(<=20m、板轴±30°)-> GUIDED + 读牌(采纳 exit_south)
-	var c_pos := Vector3(9, 0, 12)  # dist=15 <= 20,视线 x≤9 不碰柱
+	# C) 进入 10 m 读牌圆(<=10m,不看朝向)-> GUIDED + 读牌(采纳 exit_south)
+	_ped.global_position = Vector3(0, 0, 0)
+	var c_pos := Vector3(4, 0, 8)  # dist=sqrt(80)≈8.94 <= 10,且在旧 30° 楔形外
 	_sign.global_position = c_pos
 	_sign.look_at(Vector3(_ped.global_position.x, c_pos.y, _ped.global_position.z))
 	_ped._model.look_at(Vector3(c_pos.x, _ped._model.global_position.y, c_pos.z))
 	_ped._sign_cooldown = 0.0
 	_ped._decide()
 	_check(_ped._sign_state == Pedestrian.SignState.GUIDED,
-		"C) inside read wedge -> GUIDED (got %d)" % _ped._sign_state)
-	_check(_ped.target_exit_id == "exit_south", "C) GUIDED adopts the sign target")
+		"C) inside read circle -> GUIDED (got %d)" % _ped._sign_state)
+	_check(_ped.target_exit_id == "exit_south_a", "C) GUIDED adopts the sign target")
 	_check(_ped._approach_sign == null, "C) approach target cleared in GUIDED")
 
-	# D) forced 豁免:不再找牌/读牌(状态冻结,不改道)
-	_ped.forced = true
-	var state_before := _ped._sign_state
-	_ped._decide()
-	_check(_ped._sign_state == state_before, "D) forced skips the state machine")
-
 	# E) queued 豁免
-	_ped.forced = false
 	_ped.is_queued = true
 	_ped._sign_state = Pedestrian.SignState.SEEK
 	_ped._decide()
@@ -116,7 +107,6 @@ func _initialize() -> void:
 	# G) 纯找牌无兜底(2026-08-14):SEEK 超过原 30s 超时仍保持 SEEK、target 仍 ""
 	#    DECISION_INTERVAL=0.5s,循环 70 拍 ≈ 35s > 旧 EXPLORE_TIMEOUT=30s。
 	_sign.global_position = Vector3(0, 0, 500)  # 受控牌藏起来,绝无可见牌
-	_ped.forced = false
 	_ped.is_queued = false
 	_ped._sign_state = Pedestrian.SignState.SEEK
 	_ped.target_exit_id = ""
@@ -142,10 +132,10 @@ func _initialize() -> void:
 		"H) GUIDED with no exit + arrived -> escapes back to SEEK (got %d)" % _ped._sign_state)
 	_check(_ped.target_exit_id == "", "H) escape does NOT assign an exit (no-fallback intact)")
 
-	# I) 读牌与朝向无关(2026-08-15 取消朝向限制;2026-09-10 起读牌区 = 板轴
-	#    ±30° 双面楔形,20 m)。行人站在楔形内、完全背对牌(在视锥外),断言仍
-	#    能读到——死锁回归守护:走到牌下站定后朝向冻结,读牌不得依赖朝向。
-	_sign.global_position = Vector3(0, 0, 3)  # 行人在板轴延长线上,楔形内
+	# I) 读牌与朝向无关:10 m 圆内、完全背对牌(在视锥外),断言仍能读到——
+	#    死锁回归守护:走到牌下站定后朝向冻结,读牌不得依赖朝向。
+	_ped.global_position = Vector3(0, 0, 0)
+	_sign.global_position = Vector3(0, 0, 3)  # 行人在 10 m 圆内
 	_sign.look_at(Vector3(0, 0, -10))  # 板轴 -Z:楔形覆盖 ±30°(绕 ±Z 线)
 	_ped._sign_state = Pedestrian.SignState.GUIDED
 	_ped.target_exit_id = ""
@@ -161,7 +151,7 @@ func _initialize() -> void:
 	_check(not _sign.is_in_view_cone(_ped.global_position + Vector3(0, 1.5, 0), fwd),
 		"I) precondition: sign is OUTSIDE the view cone")
 	_ped._decide()
-	_check(_ped.target_exit_id == "exit_south",
+	_check(_ped.target_exit_id == "exit_south_a",
 		"I) facing away still reads the sign (distance-only, got '%s')" % _ped.target_exit_id)
 
 	# J) 最近牌为准(2026-09-14 用户裁决):可读牌多块时,采纳距离最近者的
@@ -196,7 +186,7 @@ func _initialize() -> void:
 	_check(_ped._approach_sign == null, "K) stale approach target cleared")
 
 	_ped._sign_state = Pedestrian.SignState.GUIDED
-	_ped.target_exit_id = "exit_south"
+	_ped.target_exit_id = "exit_south_a"
 	_ped._nav.target_position = _ped.global_position
 	await physics_frame
 	_ped._decide()

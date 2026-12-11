@@ -149,19 +149,14 @@ func _ready() -> void:
 	_apply_json_overrides(b)
 	var cm: Node = get_node_or_null("../CrowdManager")
 	if cm != null and b.spawn_zones.size() > 0:
-		# 滞留自愈(2026-10-24 v2,空气墙迭代):pedestrian.gd 的滞留重指派
-		# 开关读 env STATION_STUCK_REASSIGN(秒;默认 0=关)——是行人侧属性,
-		# 必须在 burst 预铺(setup 读 env)之前设进程环境。长直椅排侧面的
-		# RVO 对称互让死锁(实测卡点 x=±5.4-5.5, z≈-22~9,中列椅两立面)由
-		# 6 s 重指(nav 目标重设)解。显式 STATION_STUCK_REASSIGN=0 可关。
+		# 滞留重指派(卡死兜底)默认关闭("0"),与最新训练数据采集口径一致;
+		# 需要对照时显式设 STATION_STUCK_REASSIGN=<秒>。必须在 burst 预铺之前设进程环境。
 		if OS.get_environment("STATION_STUCK_REASSIGN") == "":
-			OS.set_environment("STATION_STUCK_REASSIGN", "6")
-		# RC3 右舷侧偏:长直椅排立面窄道的 RVO 对称互让"蠕行"(实测 x=±5.4-5.5
-		# 每 40s 挪 2-3m,静止检测打不中)——首选速度统一右偏 10°,对称性破缺,
-		# 并排互让变成错位通过。env 开关(2026-09-14 RC3),采集可复现口径。
+			OS.set_environment("STATION_STUCK_REASSIGN", "0")
+		# RC3 右舷侧偏:首选速度统一右偏 10°,破缺长直椅排窄道的 RVO 对称互让蠕行。
 		if OS.get_environment("STATION_RVO_SIDE_BIAS") == "":
 			OS.set_environment("STATION_RVO_SIDE_BIAS", "10")
-			cm.call("_prepopulate", int(cm.get("seed")))
+		cm.call("_prepopulate", int(cm.get("seed")))
 
 ## JSON 参数化覆盖:在 build_from_scene(mesh 几何已建好)之后应用实验参数。
 ## 路径来源:--layout-path 命令行(与 station.tscn 的 JSON 模式同一入口)。

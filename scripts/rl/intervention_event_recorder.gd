@@ -119,7 +119,26 @@ func _tick() -> void:
 	for p in cm.get_children():
 		if p is Pedestrian and not p.is_queued_for_deletion():
 			persons.append(_person(p))
-	var cells: Dictionary = _ctrl.call("observe_cells")
+	# 轻量牌面/出口快照(替代原世界模型 observe_cells 网格通道)
+	var sorted_signs := get_nodes_in_group("evac_signs")
+	sorted_signs.sort_custom(func(a, b): return str(a.name) < str(b.name))
+	var sign_ids: Array = []
+	var sign_targets: Array = []
+	for s in sorted_signs:
+		sign_ids.append(str(s.name))
+	var exit_ids: Array = []
+	for m in get_nodes_in_group("exit_zones"):
+		exit_ids.append(str(m.get_meta("exit_id")))
+	exit_ids.sort()
+	for s in sorted_signs:
+		sign_targets.append(exit_ids.find(str(s.target_exit)))
+	var cm_evac: int = int(cm.get("evacuated_count"))
+	var cm_alive: int = int(cm.get("alive_count"))
+	var total := maxf(float(cm_evac + cm_alive), 1.0)
+	var cells := {
+		"sign_ids": sign_ids, "sign_targets": sign_targets, "exit_ids": exit_ids,
+		"evacuated_ratio": float(cm_evac) / total,
+	}
 	_file.store_line(JSON.stringify({"t": snappedf(t, 0.0001), "cells": cells,
 		"persons": persons, "action_events": _action_events}))
 	_file.flush()

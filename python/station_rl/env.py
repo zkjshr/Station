@@ -20,7 +20,6 @@ GODOT_BIN = os.environ.get("GODOT_BIN", "/Applications/Godot.app/Contents/MacOS/
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 # M5: RL training uses the M-tier fork; the S-tier station.tscn stays the M1 demo.
 STATION_SCENE = "stages/station/station_train.tscn"
-BIM_SCENE = "stages/bim/bim_hub.tscn"
 
 
 class StationParallelEnv(ParallelEnv):
@@ -127,28 +126,12 @@ class StationParallelEnv(ParallelEnv):
     def action_space(self, agent):
         return spaces.Discrete(len(self._exit_ids))
 
-    def observe_cells(self) -> dict:
-        """World-model grid state channel (WM design v2 §2.2). Independent of
-        the flat 204-dim `observe()` channel used by MAPPO — that one is
-        byte-identical to before, so model-free baseline ckpts stay valid.
-
-        Returns named arrays (NOT an offset-parsed flat vector): grid geometry,
-        per-cell density / mean speed / mean flow (vx,vz) / intent distribution
-        over exits / static walkability, plus per-exit and per-sign rows and
-        `sign_targets` — EVERY sign's current exit index, so the full joint
-        action is recoverable (the agent-0 truncation is what made the
-        transition a non-function; see plan 2026-08-15 §6 F1)."""
-        return self._client.call("observe_cells")
-
     def reset(self, seed=None, options=None):
         self.wait_for_navigation()
         seed = 0 if seed is None else int(seed)
         params = {"seed": seed}
         if options and options.get("max_pedestrians"):
             params["max_pedestrians"] = int(options["max_pedestrians"])
-        # central_dispatch 第四臂开关(spec 2026-08-10):透传 reset 的可选键。
-        if options and options.get("central_dispatch"):
-            params["central_dispatch"] = True
         result = self._client.call("reset", params)
         self.agents = list(self.possible_agents)
         vec = np.asarray(result["obs"], dtype=np.float32)
@@ -172,12 +155,6 @@ class StationParallelEnv(ParallelEnv):
         if done:
             self.agents = []
         return obs, rewards, terminations, truncations, infos
-
-    def close_exit(self, exit_id: str, reopen: bool = False) -> dict:
-        """RP6: mid-egress exit closure (only when Godot launched with
-        -- --exit-closure; otherwise Godot returns an error result)."""
-        return self._client.call("close_exit",
-                                 {"exit_id": str(exit_id), "open": bool(reopen)})
 
     def close(self):
         if getattr(self, "_client", None) is not None:

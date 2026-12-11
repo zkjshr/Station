@@ -7,44 +7,18 @@ const HybridAvoidance := preload("res://scripts/crowd/hybrid_avoidance.gd")
 ## absorption. Fixed seed => reproducible experiments.
 
 @export var pedestrian_scene: PackedScene
-@export var pedestrian_scene_m: PackedScene  # M5 M-tier (lite) variant
-@export var tier: String = "s"  # "s" (full) or "m" (lite, M5)
+@export var pedestrian_scene_m: PackedScene  # M-tier variant (currently same Gobot scene)
+@export var tier: String = "s"  # "s" (full) or "m" (lite decision tick)
 @export var station_builder: StationBuilder
 @export var max_pedestrians: int = 1000
-@export var spawn_rate: float = 10.0  # pedestrians per second
 @export var seed: int = 12345
-## Cap on total pedestrians spawned over the manager's life. -1 = unlimited
-## (M1 continuous flow). EpisodeController sets a cohort size so an RL episode
-## can end once the cohort has evacuated.
+## Cohort size for one episode (burst prepopulation at reset()).
 @export var spawn_total: int = -1
 
 ## 双模式行人(2026-11-07):有头=骨骼动画(Gobot)、无头=胶囊体(纯碰撞,采集性能)。
 ## STATION_HEADED=1 时保持场景里配置的 Gobot;否则自动换成胶囊体。
 ## 逻辑/物理(NavigationAgent3D、RVO2、决策)完全一致,只换视觉表现。
 var _capsule_scene: PackedScene
-
-# ---- 运营模式(2026-10-20):车次时刻表驱动的检票口人群事件模型 ----
-## ops_mode=true:按 gate_schedule 的车次事件出生乘车旅客——聚集期在所属
-## 检票口条带(同号 A/B 两侧随编组联动激活)采样出生,检票期走向闸机按
-## 吸收率通过,开车即收尸。spawn_rate/burst/trickle 与 hot 均被旁路。
-@export var ops_mode: bool = false
-## 旅客量缩放:满员口径 64.6 万/日 → 仿真在场 ≤ max_pedestrians(默认 0.05)。
-@export var ops_pax_scale: float = 0.05
-## 运营时钟:1 sim 秒 = ops_clock_rate 运营秒(默认 60 → 一天 24 分钟)。
-@export var ops_clock_rate: float = 60.0
-## 每闸机侧每运营分钟通过人数(检票口多通道口径,2-3 道 ≈ 60/分)。
-@export var ops_gate_flow_per_min: float = 60.0
-## 单趟演示:填车次号(如 "G7500")则只跑这一趟,配 ops_pax_scale=1.0 看满员
-## 950 人的完整生命周期(聚集→检票→上车)。空 = 全日时刻表。
-@export var ops_only_train: String = ""
-var _dispatch: Node = null
-## preload 而非 class_name 引用:无头 --script 模式全局类表未注册。
-const _TrainDispatch := preload("res://scripts/crowd/train_dispatch.gd")
-var _ops_spawned := {}      # "train@gate" -> 已出生(整数累计)
-var _gate_accum := {}       # "闸机名@train" -> 吸收余量
-var boarded_count: int = 0
-var missed_count: int = 0
-var _ops_reap_t: float = 0.0
 
 var evacuated_count: int = 0
 var alive_count: int = 0
@@ -65,14 +39,6 @@ var _dens_oz: float = 0.0
 var _dens_timer: float = 0.0
 
 var _rng := RandomNumberGenerator.new()
-var _spawn_budget: float = 0.0
-# 2026-09-10 用户规格:burst 出生 = hotspot_fraction 圆形热点(极坐标均匀采样)
-# + (1-hotspot_fraction) 全场均匀。此前为"方热点 Rect2 加权取样"(65% 挤 8×8 m),
-# 与"50% 密集圆形 + 50% 全场均匀"的设计不符,按新规格替换。
-var _spawn_circle_active: bool = false
-var _spawn_circle_center: Vector2 = Vector2.ZERO
-var _spawn_circle_r: float = 10.0
-var _spawn_circle_frac: float = 0.5
 # 2026-11-28 用户设定(网格热点):出生分量 kind="hot_block" 的当前回合块,按回合
 # 种子从热点区网格里取一个紧邻块作为唯一热点区,见 _hot_block_rect。
 var _hot_block_seed: int = 0
@@ -91,8 +57,6 @@ var _dbg_enabled: bool = OS.get_environment("STATION_DEBUG_DUMP") != ""
 var _spawn_stat := {"accept": 0, "fallback": 0, "zero": 0}
 var _dbg_path: String = ""
 var _dbg_accum: float = 0.0
-# B6:入队触碰链窗口(默认 10 = 旧行为;env STATION_QUEUE_CHAIN 可覆盖)
-var _chain_tail: int = 10
 # B6:门口挤压吸收半径(米;默认 0 = 关;env STATION_DOOR_PRESSURE 可覆盖)
 var _door_pressure: float = 0.0
 
@@ -110,11 +74,6 @@ func _ready() -> void:
 	if _dbg_enabled:
 		_dbg_path = OS.get_environment("STATION_DEBUG_DUMP_PATH").replace(
 			"{pid}", str(OS.get_process_id()))
-	var chain_ov := OS.get_environment("STATION_QUEUE_CHAIN")
-	if chain_ov == "full":
-		_chain_tail = -1
-	elif chain_ov.is_valid_int():
-		_chain_tail = chain_ov.to_int()
 	var press_ov := OS.get_environment("STATION_DOOR_PRESSURE")
 	if press_ov.is_valid_float():
 		_door_pressure = press_ov.to_float()
@@ -160,20 +119,6 @@ func _rebuild_density_grid() -> void:
 	var inv_area := 1.0 / (cell * cell)
 	for i in _dens_grid.size():
 		_dens_grid[i] *= inv_area
-
-func _process(delta: float) -> void:
-	if station_builder == null or station_builder.spawn_zones.is_empty():
-		return  # builder not finished yet (first frames)
-	if ops_mode:
-		_ops_process(delta)
-		return
-	if station_builder.spawn_mode == "burst":
-		return  # burst layouts prepopulate in reset(); no trickle arrivals
-	_spawn_budget += spawn_rate * delta
-	_spawn_budget = minf(_spawn_budget, float(max_pedestrians))
-	while _spawn_budget >= 1.0 and alive_count < max_pedestrians and (spawn_total < 0 or _total_spawned < spawn_total):
-		_spawn_budget -= 1.0
-		_spawn_one()
 
 func _spawn_one() -> void:
 	var scene := pedestrian_scene if tier != "m" else pedestrian_scene_m
@@ -237,20 +182,6 @@ func _sample_candidate_in_zone(zone) -> Vector3:
 	var candidate: Vector3
 	if zone is int:
 		return _sample_spawn_component(zone)
-	if zone == "circle_hot":
-		var ang := _rng.randf() * TAU
-		var rr := _spawn_circle_r * sqrt(_rng.randf())
-		return Vector3(
-			_spawn_circle_center.x + cos(ang) * rr, 1.0,
-			_spawn_circle_center.y + sin(ang) * rr)
-	if zone == "rect_hot" and station_builder.has_meta("hot_rect"):
-		var hr: Rect2 = station_builder.get_meta("hot_rect")
-		for k in range(24):
-			candidate = Vector3(_rng.randf_range(hr.position.x, hr.end.x), 1.0,
-					_rng.randf_range(hr.position.y, hr.end.y))
-			if not _in_seat_core(candidate):
-				break
-		return candidate
 	if zone == "domain":
 		var dom: Rect2 = station_builder.get_meta("spawn_domain") \
 				if station_builder.has_meta("spawn_domain") \
@@ -331,7 +262,7 @@ func _sample_ring_band() -> Vector3:
 		depth = 1.0
 	return candidate
 
-## 单次区域决定:显式分量优先；否则热点(hot_rect/圆形)或全域非热点。
+## 单次区域决定:按权重选显式出生分量(hot_block / rect);无分量时全域均匀。
 func _pick_spawn_zone():
 	if station_builder.has_meta("spawn_components"):
 		var components: Array = station_builder.get_meta("spawn_components")
@@ -342,10 +273,6 @@ func _pick_spawn_zone():
 			if pick <= cumulative:
 				return i
 		return components.size() - 1
-	if _spawn_circle_active:
-		return "circle_hot" if _rng.randf() < _spawn_circle_frac else "domain"
-	if station_builder.has_meta("hot_rect"):
-		return "rect_hot" if _rng.randf() < 0.6 else "domain"
 	return "domain"
 
 func _sample_candidate() -> Vector3:
@@ -488,14 +415,6 @@ func _weighted_spawn_zone() -> Rect2:
 			return station_builder.spawn_zones[i]
 	return station_builder.spawn_zones.back()
 
-## 每回合随机热点圆心(M5 hotspot 工况):p_seed 的算术哈希,逐位可在 Python
-## 复现(spec 2026-08-10 §2.2;两无理数常量错相,勿改,Python 端同源)。
-func _hotspot_center(p_seed: int) -> Vector2:
-	var r := station_builder.hotspot_region
-	var cx := r.position.x + fposmod(float(p_seed) * 0.61803398875, 1.0) * r.size.x
-	var cz := r.position.y + fposmod(float(p_seed) * 0.41421356237, 1.0) * r.size.y
-	return Vector2(cx, cz)
-
 ## 2026-11-28 用户设定(网格热点):出生分量 kind="hot_block" —— 热点区(场景
 ## HotZone 盒的 footprint,或分量自带 rect)按 rows x cols 等分,每回合取其中
 ## 紧邻的 block_rows x block_cols 块作为唯一人流热点区。行 0 = z 最小(俯视图
@@ -526,171 +445,6 @@ func _hot_block_rect(component: Dictionary) -> Rect2:
 			base.position.y + base.size.y * float(row0) / float(rows),
 			base.size.x * float(bcol) / float(cols),
 			base.size.y * float(brow) / float(rows))
-
-# ---- 运营模式(2026-10-20):车次事件驱动的出生/吸收/收尸 ----
-
-## 每帧:推进运营时钟,按"聚集期进度比例"补出生各车次旅客。
-func _ops_process(delta: float) -> void:
-	if _dispatch == null:
-		if not get_tree().get_nodes_in_group("interactive_检票闸机").is_empty():
-			_dispatch = _TrainDispatch.new()
-			_dispatch.clock_rate = ops_clock_rate
-			_dispatch.only_train = ops_only_train
-			add_child(_dispatch)
-			_dispatch.setup()
-			_ops_spawned.clear()
-			boarded_count = 0
-			missed_count = 0
-		return
-	_dispatch.tick(delta)
-	if not _dispatch.trains.is_empty():
-		_ops_spawn(delta)
-
-
-## 到场曲线(2026-10-20 用户裁决:不考虑晚到旅客):全部乘客服从
-## 聚集窗内线性到齐——检票开始(T-20 始发/T-10 过路)时刻条带内即
-## 停满整趟定员×上座率(16编 ≈ 954 人,A/B 各半 ≈ 477,条带 14×12m
-## 每侧 @2人/m² 容 ~336,溢出部分沿条带外缘扩展),检票窗只放行。
-func _arrival_frac(t: Dictionary, m: float) -> float:
-	var g: float = t["gather"]
-	var c: float = t["checkin"]
-	if m <= g:
-		return 0.0
-	if m < c:
-		return (m - g) / maxf(1.0, c - g)
-	return 1.0
-
-
-func _ops_spawn(delta: float) -> void:
-	var m: float = _dispatch.ops_min
-	for t in _dispatch.events_in("gather"):
-		var key: String = "%s@%d" % [t["train"], t["gate"]]
-		var target: float = maxf(1.0, float(t["pax"]) * ops_pax_scale)
-		var due := int(target * _arrival_frac(t, m) - float(_ops_spawned.get(key, 0)))
-		if due <= 0:
-			continue
-		due = mini(due, 3)  # 每车次每帧 ≤3,防压缩时钟瞬时爆量
-		for i in range(due):
-			if alive_count >= max_pedestrians:
-				return
-			_spawn_boarding(t)
-			_ops_spawned[key] = int(_ops_spawned.get(key, 0)) + 1
-
-
-## 条带采样出生:横向 lane 中心高斯(σ=3.5),纵向均匀;吸附 navmesh +
-## 拒绝障碍(复用 _in_seat_core);落点失败退回条带中心。
-func _spawn_boarding(t: Dictionary) -> void:
-	var scene := pedestrian_scene if tier != "m" else pedestrian_scene_m
-	if scene == null:
-		scene = pedestrian_scene
-	var side := str(t["ab"])
-	if side == "BOTH":
-		side = "A" if _rng.randf() < float(t["a_split"]) else "B"
-	var strip: Rect2 = _dispatch.strip_for(int(t["gate"]), side)
-	var pos := Vector3(strip.get_center().x, 1.0, strip.get_center().y)
-	var lateral_x := strip.size.x <= strip.size.y   # 竖条带(东西端):横向=z
-	for k in range(8):
-		var cand := Vector3(
-			_rng.randfn(strip.get_center().x, 3.5) if not lateral_x
-					else _rng.randf_range(strip.position.x, strip.end.x), 1.0,
-			_rng.randfn(strip.get_center().y, 3.5) if lateral_x
-					else _rng.randf_range(strip.position.y, strip.end.y))
-		cand.x = clampf(cand.x, strip.position.x, strip.end.x)
-		cand.z = clampf(cand.z, strip.position.y, strip.end.y)
-		if _in_seat_core(cand):
-			continue
-		var snapped := NavigationServer3D.map_get_closest_point(
-				get_world_3d().navigation_map, cand)
-		if snapped != Vector3.ZERO and snapped.y <= 0.35 and not _in_seat_core(snapped):
-			pos = snapped
-			break
-		pos = Vector3(cand.x, 0.0, cand.z)
-	var p: Pedestrian = scene.instantiate()
-	add_child(p)
-	p.global_position = pos
-	p.ped_id = _total_spawned
-	p.setup(_rng, tier)
-	p.begin_boarding(t, side, _dispatch)
-	alive_count += 1
-	_total_spawned += 1
-
-
-## 检票中(含赶车半速放行)的车次:其开放侧闸机条 = 吸收区(速率恒为
-## flow×时钟压缩)。候选 = 乘车态、本闸机、在条内、已到检票阶段的旅客,
-## 按接近度放行。时钟压缩下检票窗的 sim 秒很短,纯按"停止检票即关门"
-## 会产生大量来不及走到闸机的漏车(实测 29%)——赶车段按半速率继续放行。
-func _ops_absorb(delta: float) -> void:
-	if _dispatch == null:
-		return
-	var rate: float = ops_gate_flow_per_min * float(_dispatch.clock_rate) / 60.0
-	for t in _dispatch.events_in("checkin") + _dispatch.events_in("rush"):
-		var scale := 1.0 if _dispatch.phase_of(t, _dispatch.ops_min) == "checkin" else 0.5
-		var sides := ["A", "B"] if str(t["ab"]) == "BOTH" else [str(t["ab"])]
-		for side in sides:
-			var ts: Dictionary = _dispatch.turnstile_for(int(t["gate"]), side)
-			if ts.is_empty():
-				continue
-			var r: Rect2 = ts["rect"].grow(0.4)
-			var key: String = "%s@%s" % [ts["name"], t["train"]]
-			var owed: float = float(_gate_accum.get(key, 0.0)) + rate * scale * delta
-			while owed >= 1.0:
-				var best: Pedestrian = null
-				var best_d := 1e12
-				for p in get_children():
-					if not (p is Pedestrian) or p.is_queued_for_deletion() \
-							or not p.boarding or p.b_ts_name != str(ts["name"]):
-						continue
-					if _dispatch.ops_min < float(p.b_train.get("checkin", 0.0)):
-						continue
-					if p.global_position.x < r.position.x or p.global_position.x > r.end.x \
-							or p.global_position.z < r.position.y or p.global_position.z > r.end.y:
-						continue
-					var d: float = p.global_position.distance_to(ts["pos"])
-					if d < best_d:
-						best_d = d
-						best = p
-				if best == null:
-					break
-				owed -= 1.0
-				boarded_count += 1
-				alive_count -= 1
-				best.b_done = "boarded"
-				best.queue_free()
-			_gate_accum[key] = minf(owed, 2.0)
-
-
-## 开车仍未通过闸机的乘车旅客 = 漏车,周期收尸。
-func _ops_reap_missed() -> void:
-	if _dispatch == null:
-		return
-	for c in get_children():
-		if not (c is Pedestrian) or c.is_queued_for_deletion() or not c.boarding:
-			continue
-		if _dispatch.ops_min >= float(c.b_train.get("dep_min", 0.0)):
-			missed_count += 1
-			alive_count -= 1
-			c.b_done = "missed"
-			c.queue_free()
-
-
-## 疏散触发:全部乘车态切回疏散行为——初始分布 = 当前非均质候车分布。
-func begin_evac_from_ops() -> void:
-	for c in get_children():
-		if c is Pedestrian and c.boarding and not c.is_queued_for_deletion():
-			c.stop_boarding()
-
-
-func ops_clock_label() -> String:
-	if _dispatch == null:
-		return "--:--"
-	return _dispatch.hhmm(_dispatch.ops_min)
-
-
-func ops_stats() -> Dictionary:
-	return {"clock": ops_clock_label(), "alive": alive_count,
-			"boarded": boarded_count, "missed": missed_count,
-			"gather": _dispatch.events_in("gather").size() if _dispatch else 0,
-			"checkin": _dispatch.events_in("checkin").size() if _dispatch else 0}
 
 ## 纯可视化:在地板上高亮本回合选中的 hot_block(2×2 块,半透明填充 + 四边亮橙框)。
 ## 无碰撞、不参与导航,不影响出生采样与随机数流;STATION_HOTSPOT_HIGHLIGHT=0 可关闭。
@@ -749,19 +503,12 @@ func _update_hot_block_highlight() -> void:
 	print("[hot-block] seed=%d block_rect=%s" % [_hot_block_seed, br])
 
 func _prepopulate(p_seed: int) -> void:
-	if ops_mode:
-		return  # 运营模式:人群由车次事件流式出生,不做 t=0 饱和预填
 	_spawn_hash.clear()
 	_hot_block_seed = p_seed
 	_update_hot_block_highlight()
 	if SimParams.FD_ENABLED:
 		_dens_timer = SimParams.FD_DENSITY_PERIOD
 		_rebuild_density_grid()
-	if station_builder.has_hotspot:
-		_spawn_circle_active = true
-		_spawn_circle_center = _hotspot_center(p_seed)
-		_spawn_circle_r = station_builder.hotspot_radius
-		_spawn_circle_frac = station_builder.hotspot_fraction
 	var target := spawn_total if spawn_total > 0 else max_pedestrians
 	while _total_spawned < target and alive_count < max_pedestrians:
 		_spawn_one()  # t=0 saturated: burst scenario prepopulates the cohort
@@ -778,12 +525,6 @@ func _physics_process(delta: float) -> void:
 			_dens_timer = SimParams.FD_DENSITY_PERIOD
 			_rebuild_density_grid()
 	_absorb(delta)
-	if ops_mode:
-		_ops_absorb(delta)
-		_ops_reap_t -= delta
-		if _ops_reap_t <= 0.0:
-			_ops_reap_t = 0.5
-			_ops_reap_missed()
 	_join_timer -= delta
 	if _join_timer <= 0.0:
 		_join_timer = SimParams.QUEUE_JOIN_SCAN_PERIOD
@@ -824,33 +565,6 @@ func _dbg_dump_state() -> void:
 
 func _exit_width(m: Marker3D) -> float:
 	return float(m.get_meta("exit_width", SimParams.EXIT_WIDTH_DEFAULT))
-
-# ---- RP6(2026-09-28): mid-egress exit closure(仅 --exit-closure 启用) ----
-## 关门 = exit_width meta 置 0(吸收/观测/reward 全链自动归零,下游 live
-## 掩码按 width>0 亦自动正确);同时把目标为该门的行人(含在队者)强制
-## 回 SEEK 重找牌。_closed_exits 保存原宽以便 reopen;reset() 恢复全开。
-var _closed_exits: Dictionary = {}   # exit_id -> original width
-
-func set_exit_closed(eid: String, closed: bool) -> void:
-	for m in get_tree().get_nodes_in_group("exit_zones"):
-		if m.get_meta("exit_id") == eid:
-			if closed and not _closed_exits.has(eid):
-				_closed_exits[eid] = _exit_width(m)
-				m.set_meta("exit_width", 0.0)
-				_retarget_pedestrians(eid)
-			elif not closed and _closed_exits.has(eid):
-				m.set_meta("exit_width", _closed_exits[eid])
-				_closed_exits.erase(eid)
-			return
-
-func _retarget_pedestrians(eid: String) -> void:
-	for p in exit_queues.get(eid, []):
-		if is_instance_valid(p):
-			p.on_exit_closed()
-	exit_queues[eid] = []
-	for p in get_children():
-		if p is Pedestrian and not p.is_queued and p.target_exit_id == eid:
-			p.on_exit_closed()
 
 ## Rate-limited absorption: each exit drains its FIFO head at
 ## width × SPECIFIC_FLOW persons/s. Absorption is the ONLY evacuation path.
@@ -918,9 +632,9 @@ func _evacuate(p: Pedestrian) -> void:
 ## 内半侧(高密度下溢出到门外侧的人曾被拒绝入队,790 人卡死门外的教训)。
 ## 入队时把 target_exit_id 对齐为实际所在出口,吸收/计数按真实出口守恒。
 func _scan_joins() -> void:
-	# 入队区扩大后(2026-11-29,12 m 带状)不能按场景树序入队——否则 12 m 外的人
-	# 会排在门口的人前面、先被放行。每口先收集候选,按"到门的距离,再按 ped_id"
-	# 排序后入队:离门近 = 队列靠前,保持物理排队语义;平手用 ped_id 保证确定性。
+	# 绿区入队后不能按场景树序入队——否则绿区深处的人会排在门口的人前面、先被放行。
+	# 每口先收集候选,按"到门的距离,再按 ped_id"排序后入队:离门近 = 队列靠前,
+	# 保持物理排队语义;平手用 ped_id 保证确定性。
 	var cands := {}
 	for p in get_children():
 		if not (p is Pedestrian) or p.is_queued_for_deletion() or p.is_queued:
@@ -952,36 +666,27 @@ func _scan_joins() -> void:
 var _door_wide_join: bool = OS.get_environment("STATION_DOOR_WIDE_JOIN") != "0"
 
 func _in_door_region(p: Pedestrian, m: Marker3D) -> bool:
-	# 2026-11-29 用户裁决:入队区 = 绿区向站厅内延伸 12 m + 门外 2 m(station_builder 存的
-	# exit_queue_rect);布局没给 zone/未开新口径时走下面的旧逻辑。
+	# 2026-11-29 用户裁决:入队区 = 场景绿区(station_builder 存的 exit_queue_rect,
+	# 进深 11.30 m);读不到绿区 meta 时回退 exit_zone_rect.grow(2.0)。
 	if m.has_meta("exit_queue_rect"):
 		var qr: Rect2 = m.get_meta("exit_queue_rect")
 		return qr.has_point(Vector2(p.global_position.x, p.global_position.z))
 	if m.has_meta("exit_zone_rect"):
 		var r: Rect2 = m.get_meta("exit_zone_rect")
-		# 2026-11-07 用户裁决:绿区是单向区,进入(含被挤过门线到外侧)即算排队,
-		# 缓冲放大到 2m 覆盖门外聚集带;不再检查内半侧。
+		# 绿区是单向区,进入(含被挤过门线到外侧)即算排队,缓冲放大到 2m 覆盖门外聚集带。
 		return r.grow(2.0).has_point(Vector2(p.global_position.x, p.global_position.z))
 	var d := Vector2(p.global_position.x - m.global_position.x,
 	                 p.global_position.z - m.global_position.z)
-	# 无绿区矩形的出口:门线段 ± 半径(2026-10-17 宽门口径),内外侧都算——
-	# 同上,单向区语义下不拒绝外侧。
+	# 无绿区矩形的出口:门线段 ± 半径,内外侧都算(单向区语义下不拒绝外侧)。
 	var w := float(m.get_meta("exit_width", SimParams.EXIT_WIDTH_DEFAULT))
 	var along_x := str(m.get_meta("exit_axis", "x")) == "x"
 	var dl := absf(d.x) if along_x else absf(d.y)
 	var dn := absf(d.y) if along_x else absf(d.x)
 	return dl <= w * 0.5 + 0.5 and dn <= SimParams.DOOR_REGION_RADIUS
 
-# ponytail: contact chaining checks only the queue TAIL (last 10) — congestion
-# grows outward from the tail, so this covers the spill; upgrade to a full
-# O(n·q) scan or spatial hash only if profiling ever bites.
 func _touches_queue(p: Pedestrian, eid: String) -> bool:
 	var q: Array = exit_queues.get(eid, [])
-	# B6(2026-09-06):触碰链窗口默认尾 10;env STATION_QUEUE_CHAIN="full"
-	# 或正整数可放大/放开(实测长队+门口 2 m 区外的站立者会漏入队,
-	# 2026-09-06-straggler-defect-fix.md 的 14 人 west 站立群)。
-	var from: int = 0 if _chain_tail <= 0 else maxi(0, q.size() - _chain_tail)
-	for i in range(from, q.size()):
+	for i in range(q.size()):
 		var o: Pedestrian = q[i]
 		if not is_instance_valid(o) or o.is_queued_for_deletion():
 			continue
@@ -997,33 +702,16 @@ func reset(p_seed: int) -> void:
 	for c in get_children():
 		if c is Pedestrian:
 			c.queue_free()
-	# RP6:新 episode 全开(恢复被关门的原宽,再清账本)
-	for eid in _closed_exits.keys():
-		set_exit_closed(str(eid), false)
 	evacuated_count = 0
 	alive_count = 0
-	_spawn_circle_active = false
 	evacuated_per_exit.clear()
 	_total_spawned = 0
-	_spawn_budget = 0.0
 	_rng.seed = p_seed
 	exit_queues.clear()
 	_absorb_accum.clear()
 	_join_timer = 0.0
-	if station_builder != null and station_builder.spawn_mode == "burst":
-		# 先把 effective spawn zones 设好(background/圆形配置),再判挂起——
-		# 否则挂起路径下 spawn_zones 为空,_physics_process 的空检查会永远
-		# 挡住补跑。
-		if station_builder.has_hotspot:
-			# 2026-09-10 规格:圆形热点(极坐标均匀)+ 全场均匀,见成员变量注释。
-			_spawn_circle_active = true
-			_spawn_circle_center = _hotspot_center(p_seed)
-			_spawn_circle_r = station_builder.hotspot_radius
-			_spawn_circle_frac = station_builder.hotspot_fraction
-			station_builder.spawn_zones = [station_builder.background_zone]
-			station_builder.spawn_zone_weights = [1.0]
-		# G-A 补强(2026-09-10):烘焙同步是异步的,RPC reset 早点到时 map 尚未
-		# 同步,哨兵路径会把热点溢出采样原样放到墙外(实测 203 人出界)。强制
-		# 同步后再撒人,保证 map_get_closest_point 拿到真 navmesh。
+	if station_builder != null:
+		# 烘焙同步是异步的,RPC reset 早点到时 map 尚未同步。强制同步后再撒人,
+		# 保证 map_get_closest_point 拿到真 navmesh。
 		NavigationServer3D.map_force_update(get_world_3d().navigation_map)
 		_prepopulate(p_seed)

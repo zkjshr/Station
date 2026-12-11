@@ -1,4 +1,4 @@
-"""固定站厅几何的可审计出生分布变体与机制指标。"""
+"""固定站厅几何的可审计出生分布变体(hot_block 单热点块 / uniform / single_peak)。"""
 from __future__ import annotations
 
 import copy
@@ -6,10 +6,10 @@ import json
 import math
 from pathlib import Path
 
-import numpy as np
-
 SPAWN_DOMAIN = [-26.06753, -53.13462, 26.06753, 53.13458]
-SCENARIOS = ("uniform", "single_peak", "dual_peak")
+HOT_ZONE_RECT = [-27.68078, -52.64535, 27.68078, 52.64535]
+FLOOR_BOUNDS = [-42.0, -67.5, 42.0, 67.5]
+SCENARIOS = ("uniform", "single_peak", "hot_block")
 
 
 def _components(scenario):
@@ -22,13 +22,11 @@ def _components(scenario):
              "weight": 0.75},
             dict(background, weight=0.25),
         ]
-    if scenario == "dual_peak":
+    if scenario == "hot_block":
         return [
-            {"kind": "circle", "center": [-10.0, -35.0], "radius": 9.0,
-             "weight": 0.55},
-            {"kind": "circle", "center": [10.0, 30.0], "radius": 9.0,
-             "weight": 0.30},
-            dict(background, weight=0.15),
+            {"kind": "hot_block", "rows": 5, "cols": 3,
+             "block_rows": 2, "block_cols": 2, "weight": 0.6},
+            dict(background, weight=0.4),
         ]
     raise ValueError(f"未知 spawn scenario: {scenario}")
 
@@ -39,7 +37,7 @@ def validate_components(components, bounds=None):
     total = 0.0
     for component in components:
         kind = component.get("kind")
-        if kind not in ("circle", "rect"):
+        if kind not in ("circle", "rect", "hot_block"):
             raise ValueError(f"未知 spawn component kind: {kind}")
         weight = float(component.get("weight", 0.0))
         if not math.isfinite(weight) or weight <= 0:
@@ -53,14 +51,30 @@ def validate_components(components, bounds=None):
                 raise ValueError("circle center/radius 非法")
             extent = [center[0] - radius, center[1] - radius,
                       center[0] + radius, center[1] + radius]
+        elif kind == "hot_block":
+            rows = int(component.get("rows", 5))
+            cols = int(component.get("cols", 3))
+            brow = int(component.get("block_rows", 2))
+            bcol = int(component.get("block_cols", 2))
+            if min(rows, cols, brow, bcol) < 1 or brow > rows or bcol > cols:
+                raise ValueError("hot_block rows/cols/block_rows/block_cols 非法")
+            rect = component.get("rect", HOT_ZONE_RECT)
+            if len(rect) != 4 or rect[2] <= rect[0] or rect[3] <= rect[1]:
+                raise ValueError("hot_block rect 必须为 [x0,z0,x1,z1] 且面积为正")
+            extent = rect
         else:
             rect = component.get("rect", [])
             if len(rect) != 4 or not all(math.isfinite(float(v)) for v in rect) \
                     or rect[2] <= rect[0] or rect[3] <= rect[1]:
                 raise ValueError("rect 必须为 [x0,z0,x1,z1] 且面积为正")
             extent = rect
-        if bounds is not None and (extent[0] < bounds[0] or extent[1] < bounds[1]
-                                   or extent[2] > bounds[2] or extent[3] > bounds[3]):
+        if kind == "hot_block":
+            limit = HOT_ZONE_RECT
+            if extent[0] < limit[0] - 1e-3 or extent[1] < limit[1] - 1e-3 \
+                    or extent[2] > limit[2] + 1e-3 or extent[3] > limit[3] + 1e-3:
+                raise ValueError("hot_block 超出 HotZone bounds")
+        elif bounds is not None and (extent[0] < bounds[0] - 1e-3 or extent[1] < bounds[1] - 1e-3
+                                     or extent[2] > bounds[2] + 1e-3 or extent[3] > bounds[3] + 1e-3):
             raise ValueError("spawn component 超出 floor bounds")
     if not math.isclose(total, 1.0, rel_tol=0.0, abs_tol=1e-9):
         raise ValueError(f"spawn component 权重和必须为1，得到 {total}")
@@ -91,47 +105,3 @@ def write_spawn_layouts(base_path: str, out_dir: str) -> dict[str, str]:
                                    ensure_ascii=False, indent=1))
         paths[scenario] = str(path.resolve())
     return paths
-
-
-def initial_distribution_metrics(cells_raster_frame: np.ndarray) -> dict:
-    frame = np.asarray(cells_raster_frame, dtype=np.float64)
-    if frame.ndim != 3 or frame.shape[0] < 5:
-        raise ValueError("cells raster frame 必须为 [C,nz,nx] 且含密度/walkable通道")
-    density = frame[0] * 5.0
-    walkable = frame[4]
-    counts = density * 25.0 * walkable
-    valid = walkable >= 0.8
-    if not np.any(valid):
-        raise ValueError("没有可通行栅格")
-    people = counts[valid]
-    total = float(counts.sum())
-    if not math.isfinite(total) or total <= 0:
-        raise ValueError(f"total people 必须为正且有限，得到 {total}")
-    valid_total = float(people.sum())
-    if not math.isfinite(valid_total) or valid_total <= 0:
-        raise ValueError("可通行栅格内没有有效人群")
-    ordered = np.sort(people)[::-1]
-    shares = {}
-    for fraction in (0.05, 0.10, 0.20):
-        n = max(1, int(math.ceil(len(people) * fraction)))
-        shares[f"top{int(fraction * 100)}_share"] = float(ordered[:n].sum() / total)
-    probabilities = people / valid_total
-    hhi = float((probabilities ** 2).sum())
-    rows = []
-    for row in np.array_split(counts, 3, axis=0):
-        rows.append([float(cell.sum()) for cell in np.array_split(row, 3, axis=1)])
-    mean_density = float(density[valid].mean())
-    return {
-        "total_people": total,
-        "valid_total_people": valid_total,
-        "valid_cells": int(valid.sum()),
-        "occupied_cells": int(np.count_nonzero(people > 0.5)),
-        "mean_density": mean_density,
-        "area_weighted_density": float(valid_total / (25.0 * walkable[valid].sum())),
-        "peak_density": float(density[valid].max()),
-        **shares,
-        "population_hhi": hhi,
-        "effective_cells": float(1.0 / hhi) if hhi > 0 else 0.0,
-        "density_cv": float(density[valid].std() / mean_density) if mean_density > 0 else 0.0,
-        "grid_3x3_people": rows,
-    }

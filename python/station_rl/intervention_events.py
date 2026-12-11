@@ -1,4 +1,111 @@
+import json
+import math
+from pathlib import Path
+
 import numpy as np
+
+SNAPSHOT_CELL_FIELDS = {"sign_ids", "sign_targets", "exit_ids", "evacuated_ratio"}
+PERSON_COLUMNS = 8
+
+
+def load_rows(path) -> list[dict]:
+    """读取并校验干预记录器 JSONL(轻量牌面快照 + 逐人状态)。"""
+    lines = Path(path).read_text().splitlines(keepends=True)
+    rows = []
+    previous_t = -math.inf
+    for i, line in enumerate(lines):
+        if not line.strip():
+            if i == len(lines) - 1:
+                break
+            raise ValueError(f"empty row at line {i + 1} in {path}")
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError as exc:
+            if i == len(lines) - 1 and not line.endswith(("\n", "\r")):
+                break
+            raise ValueError(f"invalid JSON at line {i + 1} in {path}") from exc
+        if not {"t", "cells", "persons"}.issubset(row):
+            raise ValueError(f"missing response fields at line {i + 1} in {path}")
+        missing = SNAPSHOT_CELL_FIELDS - set(row["cells"])
+        if missing:
+            raise ValueError(f"missing snapshot fields {sorted(missing)} at line {i + 1} in {path}")
+        for person in row["persons"]:
+            if isinstance(person, dict):
+                validate_v2_person(person)
+            elif len(person) != PERSON_COLUMNS:
+                raise ValueError(f"person columns must be {PERSON_COLUMNS} at line {i + 1} in {path}")
+        t = float(row["t"])
+        if not math.isfinite(t) or t <= previous_t:
+            raise ValueError(f"row times must be strictly increasing at line {i + 1} in {path}")
+        previous_t = t
+        rows.append(row)
+    if not rows:
+        raise ValueError(f"no valid response rows in {path}")
+    return rows
+
+
+def paired_prefix_equal(a, b, flip_t, ignore_person_keys=None) -> bool:
+    ignored = set(ignore_person_keys or ())
+    a_prefix = [row for row in a if float(row["t"]) < flip_t]
+    b_prefix = [row for row in b if float(row["t"]) < flip_t]
+
+    def physical(rows):
+        result = []
+        for row in rows:
+            persons = [{k: v for k, v in p.items() if k not in ignored} if isinstance(p, dict) else p
+                       for p in row["persons"]]
+            result.append({"t": row["t"], "cells": row["cells"], "persons": persons})
+        return result
+    return len(a_prefix) == len(b_prefix) and physical(a_prefix) == physical(b_prefix)
+
+
+def repro_rows_equal(a, b, flip_t, allowed_sign_indices=None) -> bool:
+    if len(a) != len(b):
+        return False
+    for older, newer in zip(a, b):
+        if older["t"] != newer["t"]:
+            return False
+        if float(older["t"]) == float(flip_t):
+            cells_a = {k: v for k, v in older["cells"].items() if k != "sign_targets"}
+            cells_b = {k: v for k, v in newer["cells"].items() if k != "sign_targets"}
+            if allowed_sign_indices is not None:
+                allowed = set(allowed_sign_indices)
+                targets_a = older["cells"]["sign_targets"]
+                targets_b = newer["cells"]["sign_targets"]
+                if any(i not in allowed and targets_a[i] != targets_b[i] for i in range(len(targets_a))):
+                    return False
+            if cells_a != cells_b or older["persons"] != newer["persons"]:
+                return False
+        elif older != newer:
+            return False
+    return True
+
+
+def action_protocol_matches(static_npz, flip_npz, flip_macro=10, sign_index=None, sign_indices=None) -> bool:
+    if sign_indices is None:
+        sign_indices = (6,) if sign_index is None else (sign_index,)
+    allowed = set(sign_indices)
+    with np.load(static_npz, allow_pickle=True) as static, np.load(flip_npz, allow_pickle=True) as flip:
+        a, b = static["actions"], flip["actions"]
+        static_length = int(static["length"][0]) if "length" in static else a.shape[1]
+        flip_length = int(flip["length"][0]) if "length" in flip else b.shape[1]
+    if a.ndim != 3 or b.ndim != 3 or a.shape[0] != b.shape[0] or a.shape[2] != b.shape[2]:
+        return False
+    if static_length <= flip_macro or flip_length <= flip_macro:
+        return False
+    if not np.array_equal(a[:, :flip_macro], b[:, :flip_macro]):
+        return False
+    differences = []
+    for macro in range(flip_macro, max(static_length, flip_length)):
+        a_action = a[:, min(macro, static_length - 1)]
+        b_action = b[:, min(macro, flip_length - 1)]
+        differences.extend(np.argwhere(a_action != b_action))
+    return bool(len(differences) and np.all(np.isin(np.asarray(differences)[:, 1], list(allowed))))
+
+
+def assert_valid_pair(repro_identical, prefix_equal, seed) -> None:
+    if not repro_identical or not prefix_equal:
+        raise ValueError(f"seed {seed}: invalid pair (repro={repro_identical}, prefix={prefix_equal})")
 
 
 def sampling_interval(t, flip_t) -> float:

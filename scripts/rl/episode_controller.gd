@@ -1,9 +1,9 @@
 class_name EpisodeController extends Node
-## In-episode plane (M3): turn-based RL loop. Between decisions the SceneTree is
+## In-episode plane: turn-based RL loop. Between decisions the SceneTree is
 ## paused (crowd frozen); step() unpauses, advances DECISION_PERIOD of physics
 ## frames, re-pauses, then reports obs/reward/done via the `completed` signal.
 ## process_mode ALWAYS so it keeps running while the tree is paused. The tree is
-## only paused after an RPC reset arrives, so the interactive M1 demo is unaffected.
+## only paused after an RPC reset arrives, so the interactive demo is unaffected.
 
 signal completed(result: Dictionary)
 
@@ -11,8 +11,6 @@ signal completed(result: Dictionary)
 @export var station_builder: StationBuilder
 
 var _observer: MacroObserver
-var _dispatcher: CentralDispatcher
-var _central_dispatch := false  # central_dispatch 臂:窗首对未排队行人贪心改派
 var _episode_active := false
 var _advancing := false
 var _frames_left := 0
@@ -25,11 +23,7 @@ func _ready() -> void:
 	add_to_group("episode_controller")
 	_observer = MacroObserver.new()
 	_observer.setup(crowd_manager, station_builder)
-
 	add_child(_observer)
-	_dispatcher = CentralDispatcher.new()
-	_dispatcher.crowd_manager = crowd_manager
-	add_child(_dispatcher)
 	if station_builder != null:
 		station_builder.built.connect(rebind_layout)
 	rebind_layout()
@@ -56,22 +50,7 @@ func describe() -> Dictionary:
 func observe() -> Dictionary:
 	return {"obs": _observer.observe(_sim_time)}
 
-## 世界模型的网格状态通道(WM 设计 v2 §2.2)。与 observe() 并存、互不影响。
-func observe_cells() -> Dictionary:
-	return _observer.observe_cells(_sim_time)
-
-## RP6(2026-09-28): mid-egress exit closure(仅 --exit-closure 启用时生效)。
-## 交给 crowd_manager 置零门宽并强制目标行人回 SEEK;reopen 恢复原宽。
-func close_exit(eid: String, reopen: bool = false) -> Dictionary:
-	if not SimParams.EXIT_CLOSURE_ENABLED:
-		return {"error": "exit closure disabled (relaunch with -- --exit-closure)"}
-	if not _episode_active:
-		return {"error": "no active episode; call reset first"}
-	crowd_manager.set_exit_closed(eid, not reopen)
-	return {"ok": true, "exit_id": eid, "closed": not reopen}
-
-func request_reset(seed: int, max_pedestrians: int = -1, central_dispatch: bool = false) -> Dictionary:
-	_central_dispatch = central_dispatch  # reset 重建人群,forced 自然清零
+func request_reset(seed: int, max_pedestrians: int = -1) -> Dictionary:
 	if max_pedestrians > 0:
 		crowd_manager.max_pedestrians = max_pedestrians
 	crowd_manager.spawn_total = crowd_manager.max_pedestrians  # one cohort per episode
@@ -91,8 +70,6 @@ func request_step(actions: Dictionary) -> void:
 		completed.emit({"error": "no active episode; call reset first"})
 		return
 	_apply_actions(actions)
-	if _central_dispatch:
-		_dispatcher.reassign()  # 窗首:对未排队行人贪心改派(牌动作照常应用,被 forced 者无视)
 	_last_evacuated = crowd_manager.evacuated_count
 	_observer.snapshot_step_start()
 	# 帧数 ÷k:time_scale 下每帧推进 k/60 sim-s,钉死决策节奏 = DECISION_PERIOD sim-s
@@ -142,8 +119,7 @@ func _apply_actions(actions: Dictionary) -> void:
 
 ## String(s.name),不是 s.name:节点名是 StringName,而 Godot 里 StringName 的 `<`
 ## 不是字典序比较,Array.sort() 会给出与 _sign_nodes_sorted()(它显式转了 String)
-## 不同的顺序 —— 那会让 describe() 的 agents 下标与 obs 里的每牌块错位
-## (2026-08-15 实测发现,与旧 parse_obs 配对错位同类)。
+## 不同的顺序 —— 那会让 describe() 的 agents 下标与 obs 里的每牌块错位。
 func _sign_ids() -> Array:
 	var ids := []
 	for s in get_tree().get_nodes_in_group("evac_signs"):

@@ -11,9 +11,8 @@ signal built
 
 const EvacSignScene := preload("res://scenes/evac_sign.tscn")
 
-# 默认布局 = hotspot_wide(2026-08-15 用户指令"全部用 wide+burst"):东西 2x(160×60)
-# + burst 一次性预填充出生。旧 station_layout.json 保留作旧数据溯源,测试仍显式引用。
-@export var layout_path: String = "res://stages/station/station_layout_hotspot_wide.json"
+# JSON 模式默认布局(仅合成测试场景 station.tscn 使用;主场景 station_train.tscn 走 mesh 直驱)
+@export var layout_path: String = "res://stages/station/station_layout.json"
 ## mesh 直驱模式(2026-10-14 用户裁决:不生成中间 JSON):设此路径则
 ## build_from_scene——碰撞=实例 mesh trimesh,语义=节点 metadata
 ## (layer / AI_Name / AI_Description),navmesh 解析碰撞形状。
@@ -30,14 +29,7 @@ var spawn_zone_weights: Array[float] = []  # parallel to spawn_zones; default 1.
 var spawn_mode: String = "trickle"  # "trickle" (default) | "burst" (prepopulate at reset)
 var spaces: Array = []  # [{id, name, polygon: PackedVector2Array}]
 ## 场地尺寸(米,XZ),地板以原点为中心 → 包围盒 = [-x/2,x/2]×[-z/2,z/2]。
-## MacroObserver.observe_cells() 用它定网格范围(WM 设计 v2 §2.2)。
 var floor_size: Vector2 = Vector2.ZERO
-
-var hotspot_region: Rect2 = Rect2()
-var hotspot_radius: float = 4.0
-var background_zone: Rect2 = Rect2()
-var hotspot_fraction: float = 0.65
-var has_hotspot: bool = false  # 布局含 hotspot_region 时 true
 
 var _floor_mat := _make_material(Color(0.62, 0.62, 0.65))
 var _wall_mat := _make_material(Color(0.82, 0.80, 0.74))
@@ -109,14 +101,6 @@ func build(d: Dictionary) -> void:
 		var r: Array = z["rect"]
 		spawn_zones.append(Rect2(r[0], r[1], r[2], r[3]))
 		spawn_zone_weights.append(float(z.get("weight", 1.0)))
-	if d.has("hotspot_region"):
-		var hr: Array = d["hotspot_region"]
-		hotspot_region = Rect2(hr[0], hr[1], hr[2], hr[3])
-		hotspot_radius = float(d.get("hotspot_radius", 4.0))
-		hotspot_fraction = float(d.get("hotspot_fraction", 0.65))
-		var bz: Array = d.get("background_zone", [-35, -5, 70, 30])
-		background_zone = Rect2(bz[0], bz[1], bz[2], bz[3])
-		has_hotspot = true
 	for z in d.get("spaces", []):
 		spaces.append({"id": z["id"], "name": z.get("name", ""), "polygon": _to_polygon(z["polygon"])})
 	# Navmesh bake is runtime-only: not needed in the editor (it isn't visible
@@ -150,12 +134,8 @@ func _clear() -> void:
 	signs.clear()
 	spawn_zones.clear()
 	spawn_zone_weights.clear()
-	spawn_mode = "trickle"
-	hotspot_region = Rect2()
-	hotspot_radius = 4.0
-	background_zone = Rect2()
-	hotspot_fraction = 0.65
-	has_hotspot = false
+	spawn_mode = "burst"
+	_green_cache.clear()
 	spaces.clear()
 
 ## mesh 直驱构建(2026-10-14 用户架构):mesh 是唯一真相——碰撞从
@@ -449,7 +429,7 @@ func _build_gate_line(gl: Dictionary) -> void:
 
 ## 场景 mesh 里的绿色 footprint（model_3dm_colored.blend 的出入口区域，2026-11-29 用户裁定
 ## 吸收区直接读它,不手描）。四角设备用房进深 11.30 m,与绿区进深一致（用户核对口径）。
-## 读不到(旧场景/无 blend)时返回空表,调用方回退 12 m 带规则。
+## 读不到时返回空表,调用方回退到真实绿区 exit_zone_rect.grow(2.0),绝不手描延伸带。
 var _green_cache: Array = []
 func _green_footprints() -> Array:
 	if not _green_cache.is_empty():
@@ -461,7 +441,7 @@ func _green_footprints() -> Array:
 	var stack: Array = [tree.current_scene]
 	while stack.size() > 0:
 		var nd: Node = stack.pop_back()
-		if nd.name == "Crowds":
+		if nd.name == "CrowdManager":
 			continue
 		for c in nd.get_children():
 			stack.push_back(c)
@@ -493,33 +473,20 @@ func _build_exit(e: Dictionary) -> void:
 				float(zone_array[2]) - float(zone_array[0]), float(zone_array[3]) - float(zone_array[1]))
 		var floor_rect := Rect2(-floor_size.x * 0.5 + 1.0, -floor_size.y * 0.5 + 1.0,
 				floor_size.x - 2.0, floor_size.y - 2.0)
-		# 2026-11-29 用户裁决:可吸收的排队区 = 绿区从大厅边界向站厅内延伸 12 m
-		# (11-29 视频/截图上用户画的蓝框实测:下 n3 为 x±20、z 52.3–64.3,宽=绿区同宽),
-		# 门外仍保留 2 m 缓冲(挤过门线的也算排队,2026-11-07 裁决不变)。
-		# env STATION_QUEUE_STRIP=1 回退旧口径(门口补丁+触碰链)。
-		# 2026-11-29 用户第二次裁定:吸收区 = 场景 mesh 里的绿色区域(出入口 footprint,
-		# 进深=设备用房 11.30 m),不手描、不硬编码;按出口就近匹配;读不到回退 12 m 带。
-		if OS.get_environment("STATION_QUEUE_STRIP") != "1":
-			var best_gr := Rect2()
-			var best_gd := 1e18
-			for gr in _green_footprints():
-				var dd: float = Vector2(gr.get_center().x, gr.get_center().y).distance_to(
-						Vector2(marker.position.x, marker.position.z))
-				if dd < best_gd:
-					best_gd = dd; best_gr = gr
-			if best_gd < 15.0:
-				marker.set_meta("exit_queue_rect", best_gr)
-				print("[queue-rect] %s 读到场景绿区 %s (匹配距离 %.1f m, 绿块共 %d)" % [e["id"], best_gr, best_gd, _green_cache.size()])
-			else:
-				# 回退 12 m 带(第一次裁定):绿区已占边界内 2 m,向内再 10 m + 门外 2 m
-				var qr := zone_rect
-				var outward_x := 1.0 if marker.position.x >= 0.0 else -1.0
-				var outward_z := 1.0 if marker.position.z >= 0.0 else -1.0
-				var qx0 := qr.position.x - (10.0 if outward_x > 0.0 else 0.0) - (2.0 if outward_x < 0.0 else 0.0)
-				var qz0 := qr.position.y - (10.0 if outward_z > 0.0 else 0.0) - (2.0 if outward_z < 0.0 else 0.0)
-				var qx1 := qr.end.x + (2.0 if outward_x > 0.0 else 0.0) + (10.0 if outward_x < 0.0 else 0.0)
-				var qz1 := qr.end.y + (2.0 if outward_z > 0.0 else 0.0) + (10.0 if outward_z < 0.0 else 0.0)
-				marker.set_meta("exit_queue_rect", Rect2(qx0, qz0, qx1 - qx0, qz1 - qz0))
+		# 2026-11-29 用户裁定:吸收/入队区 = 场景 mesh 里的绿色区域(出入口 footprint,
+		# 进深=设备用房 11.30 m),不手描、不硬编码;按出口就近匹配。
+		# 读不到绿区 mesh(如合成测试场景)时不设 exit_queue_rect,由 _in_door_region
+		# 回退到真实绿区 exit_zone_rect.grow(2.0),不再使用已作废的 12 m 手描带。
+		var best_gr := Rect2()
+		var best_gd := 1e18
+		for gr in _green_footprints():
+			var dd: float = Vector2(gr.get_center().x, gr.get_center().y).distance_to(
+					Vector2(marker.position.x, marker.position.z))
+			if dd < best_gd:
+				best_gd = dd; best_gr = gr
+		if best_gd < 15.0:
+			marker.set_meta("exit_queue_rect", best_gr)
+			print("[queue-rect] %s 读到场景绿区 %s (匹配距离 %.1f m, 绿块共 %d)" % [e["id"], best_gr, best_gd, _green_cache.size()])
 		var sample_rect := _sample_rect_for_exit(marker, zone_rect, floor_rect)
 		if sample_rect.has_area():
 			# 2026-11-28 用户裁决:绿区(入队/overlap 区)与出口宽度都保持原口径;

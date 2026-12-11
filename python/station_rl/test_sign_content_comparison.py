@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 import tools.run_sign_content_comparison as comparison
-from station_rl.layout_encoder import layout_meta, load_layout
+from station_rl.layout_utils import layout_meta, load_layout
 from tools.run_sign_content_comparison import (DEFAULT_LAYOUT, DEFAULT_SCENE, ROOT,
                                                assert_matches_expected, ci95,
                                                summarize_schemes, threshold_statistics)
@@ -59,14 +59,15 @@ def test_expected_meta_rejects_stale_source(tmp_path):
 
 def _write_episode(path, seed):
     path.parent.mkdir(parents=True, exist_ok=True)
-    raster = np.zeros((1, 2, 6, 1, 1), dtype=np.float32)
-    raster[..., 4, :, :] = 1.0
-    raster[0, 1, 0, 0, 0] = seed / 100.0
-    exits = np.zeros((1, 2, 16, 5), dtype=np.float32)
-    exits[..., :4, 2] = 1.0
-    exits[..., :4, 4] = 0.25
-    np.savez(path, cells_raster=raster, cells_exits=exits,
-             length=np.array([1], dtype=np.int64))
+    meta = layout_meta(load_layout(str(DEFAULT_LAYOUT)))
+    ns, ne, n_signs = meta["n_spaces"], meta["n_exits"], meta["n_signs"]
+    d = meta["expected_obs"]
+    obs = np.zeros((1, 2, d), dtype=np.float32)
+    obs[0, 0, 0] = seed / 100.0
+    evac_lo = ns + ne + n_signs * ne + n_signs
+    obs[:, :, evac_lo + ne] = 1.0
+    np.savez(path, obs=obs, length=np.array([1], dtype=np.int64),
+             obs_size_per_episode=np.array([d], dtype=np.int64))
     scheme = path.name.rsplit("_s", 1)[0]
     path.with_suffix(".meta.json").write_text(json.dumps(
         comparison.expected_meta(DEFAULT_LAYOUT, scheme, seed, 500)))
@@ -131,24 +132,14 @@ def test_summary_requires_protocol_metadata(tmp_path):
         summarize_schemes(tmp_path, ["static_nearest"], [0])
 
 
-def test_wm_trace_rejects_wrong_seed(tmp_path):
-    path = tmp_path / "schemes" / "wm_dynamic_s0.wm_choices.json"
-    path.parent.mkdir()
-    path.write_text(json.dumps([{"scheme": "wm_dynamic@checkpoint", "seed": 5,
-                                 "choices": [{"macro_step": 0}]}]))
-    with pytest.raises(ValueError, match="seed"):
-        comparison.load_wm_traces(tmp_path, ["wm_dynamic@checkpoint"], [0])
-
-
 def test_summary_uses_episode_length_for_unreached_thresholds(tmp_path):
     (tmp_path / "schemes").mkdir()
-    raster = np.zeros((1, 201, 6, 1, 1), dtype=np.float32)
-    raster[..., 4, :, :] = 1.0
-    exits = np.zeros((1, 201, 16, 6), dtype=np.float32)
-    exits[..., :4, 2] = 1.0
+    meta = layout_meta(load_layout(str(DEFAULT_LAYOUT)))
+    d = meta["expected_obs"]
+    obs = np.zeros((1, 201, d), dtype=np.float32)
     np.savez(tmp_path / "schemes" / "static_nearest_s0.npz",
-             cells_raster=raster, cells_exits=exits,
-             length=np.array([150], dtype=np.int64))
+             obs=obs, length=np.array([150], dtype=np.int64),
+             obs_size_per_episode=np.array([d], dtype=np.int64))
     (tmp_path / "schemes" / "static_nearest_s0.meta.json").write_text(json.dumps(
         comparison.expected_meta(DEFAULT_LAYOUT, "static_nearest", 0, 500)))
     out = summarize_schemes(tmp_path, ["static_nearest"], [0])

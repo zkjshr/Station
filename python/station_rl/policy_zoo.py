@@ -1,27 +1,12 @@
-"""全部策略臂的**唯一**注册表(2026-08-15)。
+"""标识牌策略臂注册表(动态标志牌章节)。
 
-起因:世界模型的数据采集一直沿用 collect_data 里那个"四选一"
-(random / rule / probe / all_to_one),而仓库里早就写好、且在 M5 对照实验里
-用过的几个臂 —— CentralDispatchPolicy(系统最优贪心调度)、StaticNearestPolicy
-(真实部署基线)、OracleDetourPolicy(全知绕行上界)—— 从来没进过采集入口。
-数据集因此只覆盖"随机/规则/极端单点"这几种动作分布,离部署时真正会出现的
-引导模式很远。
+包含静态基线(static_nearest / balanced)、全知绕行上界(oracle_detour)、
+集中度扫描(conc@m)、定点/轮换/分叉/定时干预(allto@ / switch@ / fixed@ /
+fork@ / schedule@)与反应式规则(rule)等纯 Godot 闭环策略臂。
 
-这个模块把所有臂集中起来,并显式给出两个采集侧必需的钩子:
-
-- `reset_options`(可选属性):本臂需要透传给 `env.reset(options=...)` 的键。
-  dispatch 臂的调度发生在 Godot 的 central_dispatcher 里,不占牌通道,必须
-  靠 reset 开关打开 —— 之前只有 sign_bare_test 手工透传,采集侧漏了。
-- `set_hotspot(center)`(可选方法):oracle 臂每回合按 seed hash 复现热点圆心。
-  采集侧若发现策略有这个方法且布局带 hotspot_region,就逐回合注入;不注入的
-  oracle 臂等于 static_nearest,白占一个臂。
-
-另外新增**集中度扫描族** `conc@m`:以几何最近分配为底,把 m 张牌(按 seed
-轮转选)强行改指同一个出口。m=0 即 static_nearest,m=n_signs 即 all_to_one。
-理由是 2026-08-15 的无模型实测:引导对回合回报的因果通道是动作的**集中度**
-(max_share/熵/HHI,R²=0.572,与"策略身份"的 0.576 同量级),而不是"指哪个
-出口"(边缘分布只有 0.094)。旧的四选一在集中度轴上只有 4 个点
-(0.29/0.32/0.50/1.00),中间整段是空的;conc@m 把这条轴填满。
+- `prepare_episode(policy, layout, seed)`:每回合按 seed 计算 2×2 hot_block
+  热点块中心(与 Godot `crowd_manager._hot_block_rect` 逐位同源),注入给
+  带 `set_hotspot(center)` 方法的策略(如 oracle_detour)。
 """
 from __future__ import annotations
 
@@ -33,8 +18,7 @@ import numpy as np
 
 from station_rl.hotspot_policies import (
     AllToExitPolicy, BalancedPolicy, OracleDetourPolicy, StaticNearestPolicy,
-    _load_geometry, _nearest_exit_idx, hotspot_center)
-from station_rl.mappo import load_mappo
+    _load_geometry, _nearest_exit_idx, hotspot_center, hot_block_center)
 from station_rl.rule_policy import RulePolicy
 
 
@@ -85,27 +69,6 @@ class AllToOnePolicy:
     def act(self, obs):
         a = np.full(self.n_agents, self._target, dtype=np.int64)
         return a, None, None
-
-
-class CentralDispatchPolicy:
-    """系统最优贪心调度臂(调度在 Godot 的 central_dispatcher 里执行)。
-
-    牌通道输出全零 —— 行人不看牌,直接由调度器按队列指派。必须配合
-    `reset_options = {"central_dispatch": True}` 才真正生效;忘了透传就只是
-    一个"全指出口 0"的退化臂(sign_bare_test 里手工透传过,采集侧曾漏)。
-    """
-
-    reset_options = {"central_dispatch": True}
-
-    def __init__(self, n_agents, n_actions=None, seed=0):
-        self.n_agents = n_agents
-
-    def act(self, obs):
-        return (np.zeros(self.n_agents, np.int64),
-                np.zeros(self.n_agents, np.float32), 0.0)
-
-    def update(self, batch):
-        return {}
 
 
 class ConcentrationPolicy:
@@ -324,9 +287,9 @@ def action_concentration(acts, n_actions):
     return float(counts.max()) / float(a.size)
 
 
-#: 供采集侧枚举的臂名(不含需要参数的 mappo@ / conc@)。
+#: 供采集侧枚举的基础臂名(不含需要参数的 conc@ / fixed@ / schedule@ 等)。
 BASE_ARMS = ("random", "probe", "rule", "all_to_one",
-             "static_nearest", "oracle_detour", "dispatch")
+             "static_nearest", "oracle_detour", "balanced")
 
 
 def concentration_arms(n_signs):
@@ -334,18 +297,14 @@ def concentration_arms(n_signs):
     return tuple(f"conc@{m}" for m in range(1, int(n_signs) + 1))
 
 
-def policy_act(policy, obs, cells=None):
-    if getattr(policy, "needs_cells", False):
-        if cells is None:
-            raise ValueError("该策略需要当前cells")
-        return policy.act(obs, cells=cells)
+def policy_act(policy, obs):
     return policy.act(obs)
 
 
 def make_policy(name, obs_size=None, n_agents=None, n_actions=None, *,
                 seed=0, meta=None, layout_path=None):
-    """按名字造一个臂。`meta` 来自 layout_encoder.layout_meta;需要布局几何的臂
-    (static_nearest / oracle_detour / conc@m)必须给 `layout_path`。"""
+    """按名字造一个臂。`meta` 来自 layout_utils.layout_meta;需要布局几何的臂
+    (static_nearest / oracle_detour / balanced / conc@m / fixed@)必须给 `layout_path`。"""
     meta = meta or {}
 
     def _need_layout(arm):
@@ -359,11 +318,7 @@ def make_policy(name, obs_size=None, n_agents=None, n_actions=None, *,
         return ProbePolicy(n_agents, n_actions, seed=seed)
     if name == "all_to_one":
         return AllToOnePolicy(n_agents, n_actions, seed=seed)
-    if name == "dispatch":
-        return CentralDispatchPolicy(n_agents, n_actions, seed=seed)
     if name == "rule":
-        # queue_lo 必须显式给出:靠 obs_size 反推会读错槽位(2026-08-15 实测,
-        # 详见 rule_policy.RulePolicy.__init__)。
         return RulePolicy(obs_size, n_agents, n_actions,
                           queue_lo=meta.get("exit_queue_lo"),
                           n_spaces=meta.get("n_spaces"))
@@ -392,30 +347,25 @@ def make_policy(name, obs_size=None, n_agents=None, n_actions=None, *,
     if name.startswith("schedule@"):
         return ScheduledPolicy(_need_layout(name), n_agents, n_actions,
                                spec=name.split("@", 1)[1])
-    if name.startswith("wm_dynamic@"):
-        from station_rl.cell_world_model import load_cell_wm
-        from station_rl.wm_dynamic_policy import WMDynamicPolicy
-        ckpt = name.split("@", 1)[1]
-        if not ckpt or not os.path.exists(ckpt):
-            raise ValueError(f"wm_dynamic checkpoint not found: {name}")
-        return WMDynamicPolicy(layout_path, n_agents, n_actions,
-                               dict(meta), load_cell_wm(ckpt),
-                               max_ped=float(meta.get("max_pedestrians", 500)))
-    if name.startswith("mappo@"):
-        ckpt = name.split("@", 1)[1]
-        if not ckpt or not os.path.exists(ckpt):
-            raise ValueError(f"mappo checkpoint not found: {name}")
-        return load_mappo(ckpt, obs_size, n_agents, n_actions, seed=seed)
     raise ValueError(f"unknown policy: {name}")
 
 
 def prepare_episode(policy, layout, seed):
-    """回合级钩子:返回本回合要合并进 reset options 的键。
-
-    顺带把 oracle 臂的热点圆心按 seed 注入(圆心公式与 Godot 的
-    crowd_manager._hotspot_center 逐位同源)。没有 hotspot_region 的布局跳过。
-    """
-    region = (layout or {}).get("hotspot_region")
-    if region is not None and hasattr(policy, "set_hotspot"):
-        policy.set_hotspot(hotspot_center(int(seed), tuple(region)))
+    """回合级钩子:按 seed 计算本回合 2×2 hot_block 中心并注入 oracle 臂,
+    返回本回合要合并进 reset options 的键。"""
+    if hasattr(policy, "set_hotspot") and layout:
+        comps = (layout.get("spawn_override") or {}).get("components") or []
+        hb = next((c for c in comps if c.get("kind") == "hot_block"), None)
+        if hb is not None:
+            base = hb.get("rect") or (layout.get("hot_block") or {}).get("rect")
+            if base is None and layout.get("hot_block_rect"):
+                base = layout["hot_block_rect"]
+            if base is not None:
+                policy.set_hotspot(hot_block_center(
+                    int(seed), base,
+                    rows=int(hb.get("rows", 5)), cols=int(hb.get("cols", 3)),
+                    block_rows=int(hb.get("block_rows", 2)),
+                    block_cols=int(hb.get("block_cols", 2))))
+        elif layout.get("hotspot_region") is not None:
+            policy.set_hotspot(hotspot_center(int(seed), tuple(layout["hotspot_region"])))
     return dict(getattr(policy, "reset_options", None) or {})

@@ -8,7 +8,7 @@ import time
 import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
-DEFAULT_SANDBOX = REPO / "runs/rvo_sfm_deterministic_20261130/_sandbox"
+DEFAULT_SANDBOX = REPO
 
 
 def main():
@@ -16,7 +16,7 @@ def main():
     parser.add_argument("--seeds", default="0")
     parser.add_argument("--reps", type=int, default=1)
     parser.add_argument("--seconds", type=float, default=120.0)
-    parser.add_argument("--out", type=Path, default=REPO / "runs/intervention_event_v2_20261130")
+    parser.add_argument("--out", type=Path, default=REPO / "runs/intervention_event_v2")
     parser.add_argument("--port", type=int, default=13001)
     parser.add_argument("--sandbox", type=Path, default=DEFAULT_SANDBOX)
     args = parser.parse_args()
@@ -29,11 +29,12 @@ def main():
     import station_rl
     from station_rl import collect_data
     station_rl.__path__.insert(0, str(REPO / "python/station_rl"))
-    from station_rl.intervention_events import ARM_SPECS, action_events_for_arm, fixed_arm_spec
-    from station_rl.sign_response import action_protocol_matches, load_rows
+    from station_rl.intervention_events import (
+        ARM_SPECS, action_events_for_arm, action_protocol_matches,
+        fixed_arm_spec, load_rows)
     if not Path(collect_data.__file__).resolve().is_relative_to(args.sandbox):
         raise RuntimeError("collect_data must come from sandbox")
-    layout = args.sandbox / "runs/collection_sight/layouts_v11/hot_block.json"
+    layout = args.sandbox / "runs/collection_sight/layouts_v11s/hot_block.json"
     if not layout.is_file():
         raise FileNotFoundError(layout)
     args.out.mkdir(parents=True, exist_ok=True)

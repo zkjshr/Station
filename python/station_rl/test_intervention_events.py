@@ -21,7 +21,7 @@ from station_rl.intervention_events import (
 def test_layout_population_options_preserve_defaults_and_allow_independent_conditions():
     sandbox = Path("/repo/_sandbox")
     layout, pedestrians = resolve_run_layout(SimpleNamespace(sandbox=sandbox, layout=None, pedestrians=500))
-    assert layout == sandbox / "runs/collection_sight/layouts_v11/hot_block.json"
+    assert layout == sandbox / "runs/collection_sight/layouts_v11s/hot_block.json"
     assert pedestrians == 500
     custom = sandbox / "runs/collection_sight/layouts_v11s/uniform.json"
     layout, pedestrians = resolve_run_layout(SimpleNamespace(sandbox=sandbox, layout=custom, pedestrians=750))
@@ -53,9 +53,10 @@ def _person(pid, target="exit_s0", readable=None, cooldown=0.0, guidance=1):
 
 
 def test_godot_cooldown_default_override_and_telemetry_fields():
+    repo_root = Path(__file__).resolve().parents[2]
     result = subprocess.run(
         ["/Applications/Godot.app/Contents/MacOS/Godot", "--headless", "--path", ".", "--script", "tests/test_intervention_telemetry.gd"],
-        cwd="/Volumes/MacSSD/Library/VibeCoding/WorldModel/Godot_LearningAgents",
+        cwd=str(repo_root),
         text=True, capture_output=True, timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
