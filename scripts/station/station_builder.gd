@@ -122,7 +122,7 @@ func build(d: Dictionary) -> void:
 	# Navmesh bake is runtime-only: not needed in the editor (it isn't visible
 	# there) and baking in @tool spams warnings.
 	if not Engine.is_editor_hint():
-		_bake_or_load_navmesh()
+		bake_navigation_mesh(false)
 	_attach_signs()  # bake 之后才挂牌:牌不得参与烘焙,否则挖洞使牌位置不可达
 	built.emit()
 
@@ -267,26 +267,15 @@ func build_from_scene(root: Node3D, scene_signs: Node3D = null) -> void:
 	# 出生带:障碍 AABB 4m 栅格分解
 	_spawn_zones_from_boxes(obstacles, floor_aabb)
 	if not Engine.is_editor_hint():
-		_bake_or_load_navmesh()
+		bake_navigation_mesh(false)
 	if scene_signs != null:
 		_adopt_scene_signs(scene_signs)
 	else:
 		_attach_signs_tree(sign_specs)
 	built.emit()
 
-func _bake_or_load_navmesh() -> void:
-	var cache_path := OS.get_environment("STATION_NAVCACHE_PATH")
-	if not cache_path.is_empty() and ResourceLoader.exists(cache_path):
-		navigation_mesh = ResourceLoader.load(cache_path)
-		return
-	bake_navigation_mesh(false)
-	if not cache_path.is_empty():
-		DirAccess.make_dir_recursive_absolute(cache_path.get_base_dir())
-		ResourceSaver.save(navigation_mesh, cache_path)
-
 func _setup_navmesh_scene() -> void:
 	_setup_navmesh()
-	NavigationServer3D.map_set_use_async_iterations(get_world_3d().navigation_map, false)
 	# mesh 直驱:解析碰撞形状(不用渲染网格回读);JSON 模式不动
 	navigation_mesh.geometry_parsed_geometry_type = 1  # 1 = collision shapes(枚举名在 4.7 不可寻址)
 	# 2026-11-07 路径贴边(用户要求"A*贴障碍边缘"): cell_size 默认 0.25m 太粗,
@@ -458,6 +447,38 @@ func _build_gate_line(gl: Dictionary) -> void:
 	if cursor < gl["to_x"]:
 		_add_box_segment("Barrier", Vector2(cursor, z), Vector2(gl["to_x"], z), h, 0.3, _barrier_mat)
 
+## 场景 mesh 里的绿色 footprint（model_3dm_colored.blend 的出入口区域，2026-11-29 用户裁定
+## 吸收区直接读它,不手描）。四角设备用房进深 11.30 m,与绿区进深一致（用户核对口径）。
+## 读不到(旧场景/无 blend)时返回空表,调用方回退 12 m 带规则。
+var _green_cache: Array = []
+func _green_footprints() -> Array:
+	if not _green_cache.is_empty():
+		return _green_cache
+	var target := Color(51 / 255.0, 191 / 255.0, 87 / 255.0)
+	var tree := get_tree()
+	if tree == null or tree.current_scene == null:
+		return _green_cache
+	var stack: Array = [tree.current_scene]
+	while stack.size() > 0:
+		var nd: Node = stack.pop_back()
+		if nd.name == "Crowds":
+			continue
+		for c in nd.get_children():
+			stack.push_back(c)
+		if nd is MeshInstance3D:
+			var mi := nd as MeshInstance3D
+			if mi.mesh == null or mi.mesh.get_surface_count() == 0:
+				continue
+			var mat := mi.get_active_material(0)
+			if mat == null or not (mat is BaseMaterial3D):
+				continue
+			var col := (mat as BaseMaterial3D).albedo_color
+			if absf(col.r - target.r) > 0.04 or absf(col.g - target.g) > 0.04 or absf(col.b - target.b) > 0.04:
+				continue
+			var bb := mi.global_transform * mi.get_aabb()
+			_green_cache.append(Rect2(bb.position.x, bb.position.z, bb.size.x, bb.size.z))
+	return _green_cache
+
 func _build_exit(e: Dictionary) -> void:
 	var marker := Marker3D.new()
 	marker.name = e["id"]
@@ -472,6 +493,33 @@ func _build_exit(e: Dictionary) -> void:
 				float(zone_array[2]) - float(zone_array[0]), float(zone_array[3]) - float(zone_array[1]))
 		var floor_rect := Rect2(-floor_size.x * 0.5 + 1.0, -floor_size.y * 0.5 + 1.0,
 				floor_size.x - 2.0, floor_size.y - 2.0)
+		# 2026-11-29 用户裁决:可吸收的排队区 = 绿区从大厅边界向站厅内延伸 12 m
+		# (11-29 视频/截图上用户画的蓝框实测:下 n3 为 x±20、z 52.3–64.3,宽=绿区同宽),
+		# 门外仍保留 2 m 缓冲(挤过门线的也算排队,2026-11-07 裁决不变)。
+		# env STATION_QUEUE_STRIP=1 回退旧口径(门口补丁+触碰链)。
+		# 2026-11-29 用户第二次裁定:吸收区 = 场景 mesh 里的绿色区域(出入口 footprint,
+		# 进深=设备用房 11.30 m),不手描、不硬编码;按出口就近匹配;读不到回退 12 m 带。
+		if OS.get_environment("STATION_QUEUE_STRIP") != "1":
+			var best_gr := Rect2()
+			var best_gd := 1e18
+			for gr in _green_footprints():
+				var dd: float = Vector2(gr.get_center().x, gr.get_center().y).distance_to(
+						Vector2(marker.position.x, marker.position.z))
+				if dd < best_gd:
+					best_gd = dd; best_gr = gr
+			if best_gd < 15.0:
+				marker.set_meta("exit_queue_rect", best_gr)
+				print("[queue-rect] %s 读到场景绿区 %s (匹配距离 %.1f m, 绿块共 %d)" % [e["id"], best_gr, best_gd, _green_cache.size()])
+			else:
+				# 回退 12 m 带(第一次裁定):绿区已占边界内 2 m,向内再 10 m + 门外 2 m
+				var qr := zone_rect
+				var outward_x := 1.0 if marker.position.x >= 0.0 else -1.0
+				var outward_z := 1.0 if marker.position.z >= 0.0 else -1.0
+				var qx0 := qr.position.x - (10.0 if outward_x > 0.0 else 0.0) - (2.0 if outward_x < 0.0 else 0.0)
+				var qz0 := qr.position.y - (10.0 if outward_z > 0.0 else 0.0) - (2.0 if outward_z < 0.0 else 0.0)
+				var qx1 := qr.end.x + (2.0 if outward_x > 0.0 else 0.0) + (10.0 if outward_x < 0.0 else 0.0)
+				var qz1 := qr.end.y + (2.0 if outward_z > 0.0 else 0.0) + (10.0 if outward_z < 0.0 else 0.0)
+				marker.set_meta("exit_queue_rect", Rect2(qx0, qz0, qx1 - qx0, qz1 - qz0))
 		var sample_rect := _sample_rect_for_exit(marker, zone_rect, floor_rect)
 		if sample_rect.has_area():
 			# 2026-11-28 用户裁决:绿区(入队/overlap 区)与出口宽度都保持原口径;

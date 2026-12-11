@@ -1,4 +1,6 @@
 class_name Pedestrian extends Node3D
+## 社会力原型（沙箱实验 2026-11-29）：用 preload 引入，避免全局类名 / 循环引用问题。
+const SfmAvoidance := preload("res://scripts/crowd/sfm_avoidance.gd")
 ## S-tier pedestrian: Gobot model + animation + NavigationAgent3D (RVO2 avoidance).
 ## Decisions (exit choice / sign reading) tick every SimParams.DECISION_INTERVAL.
 ## Sign-seeking state machine (spec 2026-08-13): SEEK (random 5m-point walk) ->
@@ -82,6 +84,11 @@ var _sight_read: bool = SimParams.SIGN_SIGHT_READ    # B7:视距读牌(env 覆�
 var _queue_advance: bool = SimParams.QUEUE_ADVANCE   # B7:队列物理前进(env 覆盖)
 ## RC3:首选速度右舷侧偏(弧度)。0 = 关;见 SimParams.RVO_SIDE_BIAS_DEG。
 var _rvo_bias_rad: float = 0.0
+## 社会力原型（沙箱实验 2026-11-29）：行人想走的速度交给 CrowdManager 的 SfmAvoidance 统一积分，
+## 不再调用引擎的 RVO。
+var _sfm_want: Vector3 = Vector3.ZERO
+var _sfm_slow: float = 0.0
+var _sfm_move: bool = false
 var _approach_sign: Node3D = null  # nearest visible sign being approached
 var _max_guidance: int = SimParams.SIGN_MAX_GUIDANCE         # 听牌次数上限(env STATION_SIGN_MAX_GUIDANCE 覆盖)
 var _coverage_radius: float = SimParams.SIGN_COVERAGE_RADIUS  # 圆形覆盖半径(m);0 = 旧楔形口径(env 覆盖)
@@ -110,7 +117,6 @@ func setup(rng: RandomNumberGenerator, tier: String = "s") -> void:
 		if fs.x > 0.0:
 			_bounds = Rect2(-fs.x / 2, -fs.y / 2, fs.x, fs.y)
 	_rng = rng
-	_nav.avoidance_priority = float(ped_id)
 	if cm is CrowdManager:
 		_episode_seed = (cm as CrowdManager).seed
 	_tier = tier
@@ -288,6 +294,8 @@ func _ready() -> void:
 	_nav.path_postprocessing = 0
 	_nav.simplify_path = false
 	_nav.velocity_computed.connect(_on_velocity_computed)
+	if SfmAvoidance.ENABLED:
+		_nav.avoidance_enabled = false      # 社会力原型：不用引擎的 RVO
 	_nav.navigation_finished.connect(_on_navigation_finished)
 	# HUD "A*路径"开关继承:reset 重撒的新 agent 沿用 CrowdManager 上的
 	# 开关状态(meta "path_debug"),重置人群后无需再点一次。
@@ -330,6 +338,8 @@ func _physics_process(delta: float) -> void:
 	if _nav.is_navigation_finished():
 		is_running = false
 		_nav.velocity = Vector3.ZERO
+		_sfm_want = Vector3.ZERO
+		_sfm_move = false
 		return
 	is_running = true
 	var next_pos := _nav.get_next_path_position()
@@ -348,10 +358,15 @@ func _physics_process(delta: float) -> void:
 	var dir := global_position.direction_to(next_pos)
 	dir.y = 0.0
 	# RC3:首选速度右舷侧偏(绕 Y 轴负向 = 行进方向右侧),破 ORCA 对称 standoff。
-	if _rvo_bias_rad != 0.0:
+	# 右舷侧偏：RVO 一直开着；社会力原型可用 STATION_SFM_BIAS=1 打开（治对向相遇的对称卡死）
+	if _rvo_bias_rad != 0.0 and (not SfmAvoidance.ENABLED or OS.get_environment("STATION_SFM_BIAS") == "1" or OS.get_environment("STATION_AVOID") == "hybrid"):
 		dir = dir.rotated(Vector3.UP, -_rvo_bias_rad)
 	_apply_density_speed()
-	_nav.velocity = dir.normalized() * speed
+	if SfmAvoidance.ENABLED:
+		_sfm_want = dir.normalized() * speed    # 想走的速度；实际的移动由 SfmAvoidance.step 统一算
+		_sfm_move = true
+	else:
+		_nav.velocity = dir.normalized() * speed
 
 ## V2(2026-08-21):按局部密度衰减期望速度,实现 Weidmann (1993) 的速度-密度关系。
 ## 为什么必须显式施加而不指望 RVO 涌现:实测 RVO2 在 ρ<2 时几乎不减速,且避让会

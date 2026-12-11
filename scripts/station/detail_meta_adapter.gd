@@ -297,11 +297,17 @@ func _apply_json_overrides(b: StationBuilder) -> void:
 
 	print("DetailMetaAdapter: JSON 覆盖 %d 项 (来源 %s)" % [n_applied, path])
 
+const DEFAULT_LAYOUT_PATH := "res://runs/collection_sight/layouts_v11s/hot_block.json"
+
 func _resolve_override_path() -> String:
 	var args := OS.get_cmdline_user_args()
 	for i in range(args.size() - 1):
 		if args[i] == "--layout-path":
 			return args[i + 1]
+	# 独立工程默认启用单热点块布局(设 STATION_DEFAULT_LAYOUT=0 可回到无覆盖模式)
+	if OS.get_environment("STATION_DEFAULT_LAYOUT") != "0" \
+			and FileAccess.file_exists(DEFAULT_LAYOUT_PATH):
+		return DEFAULT_LAYOUT_PATH
 	return ""
 
 func _mesh_floor_polygons(m: MeshInstance3D) -> Array[PackedVector2Array]:

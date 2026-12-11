@@ -1,4 +1,7 @@
 class_name CrowdManager extends Node3D
+## 社会力原型（沙箱实验 2026-11-29）：用 preload 引入。
+const SfmAvoidance := preload("res://scripts/crowd/sfm_avoidance.gd")
+const HybridAvoidance := preload("res://scripts/crowd/hybrid_avoidance.gd")
 ## Spawns / recycles / counts pedestrians. Each pedestrian spawns with NO exit
 ## assigned and seeks a sign first (2026-08-14); counted and freed on door
 ## absorption. Fixed seed => reproducible experiments.
@@ -73,6 +76,9 @@ var _spawn_circle_frac: float = 0.5
 # 2026-11-28 用户设定(网格热点):出生分量 kind="hot_block" 的当前回合块,按回合
 # 种子从热点区网格里取一个紧邻块作为唯一热点区,见 _hot_block_rect。
 var _hot_block_seed: int = 0
+## 社会力原型（沙箱实验 2026-11-29）：开启时每个物理帧在行人自己的 _physics_process 之前统一积分。
+var _sfm: RefCounted = null
+var _hyb: RefCounted = null
 var _total_spawned: int = 0
 
 # ---- B5-debug(2026-09-06): 滞留缺陷诊断 dump --------------------------------
@@ -156,11 +162,6 @@ func _rebuild_density_grid() -> void:
 		_dens_grid[i] *= inv_area
 
 func _process(delta: float) -> void:
-	if SimParams.FD_ENABLED and station_builder != null:
-		_dens_timer -= delta
-		if _dens_timer <= 0.0:
-			_dens_timer = SimParams.FD_DENSITY_PERIOD
-			_rebuild_density_grid()
 	if station_builder == null or station_builder.spawn_zones.is_empty():
 		return  # builder not finished yet (first frames)
 	if ops_mode:
@@ -691,11 +692,71 @@ func ops_stats() -> Dictionary:
 			"gather": _dispatch.events_in("gather").size() if _dispatch else 0,
 			"checkin": _dispatch.events_in("checkin").size() if _dispatch else 0}
 
+## 纯可视化:在地板上高亮本回合选中的 hot_block(2×2 块,半透明填充 + 四边亮橙框)。
+## 无碰撞、不参与导航,不影响出生采样与随机数流;STATION_HOTSPOT_HIGHLIGHT=0 可关闭。
+func _update_hot_block_highlight() -> void:
+	var highlight := get_node_or_null("HotBlockHighlight") as Node3D
+	var found: Dictionary = {}
+	if station_builder != null and station_builder.has_meta("spawn_components"):
+		for comp in station_builder.get_meta("spawn_components"):
+			if comp.get("kind") == "hot_block":
+				found = comp
+				break
+	if found.is_empty() or OS.get_environment("STATION_HOTSPOT_HIGHLIGHT") == "0":
+		if highlight != null:
+			highlight.visible = false
+		return
+	var br := _hot_block_rect(found)
+	if highlight == null:
+		highlight = Node3D.new()
+		highlight.name = "HotBlockHighlight"
+		var fill_mat := StandardMaterial3D.new()
+		fill_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		fill_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		fill_mat.albedo_color = Color(1.0, 0.28, 0.08, 0.22)
+		var fill := MeshInstance3D.new()
+		fill.name = "Fill"
+		fill.material_override = fill_mat
+		highlight.add_child(fill)
+		var edge_mat := StandardMaterial3D.new()
+		edge_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		edge_mat.albedo_color = Color(1.0, 0.45, 0.08, 1.0)
+		for edge_name in ["EdgeN", "EdgeS", "EdgeW", "EdgeE"]:
+			var edge := MeshInstance3D.new()
+			edge.name = edge_name
+			edge.material_override = edge_mat
+			highlight.add_child(edge)
+		add_child(highlight)
+	var fill_node := highlight.get_node("Fill") as MeshInstance3D
+	var fill_box := BoxMesh.new()
+	fill_box.size = Vector3(br.size.x, 0.04, br.size.y)
+	fill_node.mesh = fill_box
+	fill_node.position = Vector3(br.get_center().x, 0.04, br.get_center().y)
+	const T := 0.45
+	var n_box := BoxMesh.new()
+	n_box.size = Vector3(br.size.x + T, 0.08, T)
+	(highlight.get_node("EdgeN") as MeshInstance3D).mesh = n_box
+	(highlight.get_node("EdgeN") as MeshInstance3D).position = Vector3(br.get_center().x, 0.06, br.position.y)
+	(highlight.get_node("EdgeS") as MeshInstance3D).mesh = n_box
+	(highlight.get_node("EdgeS") as MeshInstance3D).position = Vector3(br.get_center().x, 0.06, br.end.y)
+	var w_box := BoxMesh.new()
+	w_box.size = Vector3(T, 0.08, br.size.y + T)
+	(highlight.get_node("EdgeW") as MeshInstance3D).mesh = w_box
+	(highlight.get_node("EdgeW") as MeshInstance3D).position = Vector3(br.position.x, 0.06, br.get_center().y)
+	(highlight.get_node("EdgeE") as MeshInstance3D).mesh = w_box
+	(highlight.get_node("EdgeE") as MeshInstance3D).position = Vector3(br.end.x, 0.06, br.get_center().y)
+	highlight.visible = true
+	print("[hot-block] seed=%d block_rect=%s" % [_hot_block_seed, br])
+
 func _prepopulate(p_seed: int) -> void:
 	if ops_mode:
 		return  # 运营模式:人群由车次事件流式出生,不做 t=0 饱和预填
 	_spawn_hash.clear()
 	_hot_block_seed = p_seed
+	_update_hot_block_highlight()
+	if SimParams.FD_ENABLED:
+		_dens_timer = SimParams.FD_DENSITY_PERIOD
+		_rebuild_density_grid()
 	if station_builder.has_hotspot:
 		_spawn_circle_active = true
 		_spawn_circle_center = _hotspot_center(p_seed)
@@ -708,6 +769,14 @@ func _prepopulate(p_seed: int) -> void:
 func _physics_process(delta: float) -> void:
 	if station_builder == null or station_builder.spawn_zones.is_empty():
 		return
+	# 2026-11-29（沙箱实验）：密度网格改在物理帧里按固定步长刷新。原来放在 _process（渲染帧）
+	# 里按真实时间刷新，刷新时刻与回合起点的关系每次运行不同，行人查到的密度就会有
+	# 帧级差异 —— 这是"关掉避让后仍有毫米级差异"的来源。
+	if SimParams.FD_ENABLED:
+		_dens_timer -= delta
+		if _dens_timer <= 0.0:
+			_dens_timer = SimParams.FD_DENSITY_PERIOD
+			_rebuild_density_grid()
 	_absorb(delta)
 	if ops_mode:
 		_ops_absorb(delta)
@@ -724,6 +793,16 @@ func _physics_process(delta: float) -> void:
 		if _dbg_accum >= 10.0:
 			_dbg_accum = 0.0
 			_dbg_dump_state()
+	if HybridAvoidance.ENABLED:
+		if _hyb == null:
+			_hyb = HybridAvoidance.new()
+			_hyb.call("build", self)
+		_hyb.call("step", self, delta)
+	elif SfmAvoidance.ENABLED:
+		if _sfm == null:
+			_sfm = SfmAvoidance.new()
+			_sfm.call("build", self)
+		_sfm.call("step", self, delta)
 
 func _dbg_dump_state() -> void:
 	if _dbg_path == "":
@@ -839,19 +918,33 @@ func _evacuate(p: Pedestrian) -> void:
 ## 内半侧(高密度下溢出到门外侧的人曾被拒绝入队,790 人卡死门外的教训)。
 ## 入队时把 target_exit_id 对齐为实际所在出口,吸收/计数按真实出口守恒。
 func _scan_joins() -> void:
+	# 入队区扩大后(2026-11-29,12 m 带状)不能按场景树序入队——否则 12 m 外的人
+	# 会排在门口的人前面、先被放行。每口先收集候选,按"到门的距离,再按 ped_id"
+	# 排序后入队:离门近 = 队列靠前,保持物理排队语义;平手用 ped_id 保证确定性。
+	var cands := {}
 	for p in get_children():
 		if not (p is Pedestrian) or p.is_queued_for_deletion() or p.is_queued:
 			continue
 		for m in get_tree().get_nodes_in_group("exit_zones"):
 			var eid: String = m.get_meta("exit_id")
 			if _in_door_region(p, m) or _touches_queue(p, eid):
-				if not exit_queues.has(eid):
-					exit_queues[eid] = []
-				if p.target_exit_id != eid:
-					p.target_exit_id = eid   # 从这个口出去,计数按真实出口
-				exit_queues[eid].append(p)
-				p.is_queued = true
+				if not cands.has(eid):
+					cands[eid] = []
+				var d: float = Vector2(p.global_position.x, p.global_position.z).distance_to(
+						Vector2(m.global_position.x, m.global_position.z))
+				(cands[eid] as Array).append([d, p.get("ped_id"), p])
 				break
+	for eid in cands:
+		var lst: Array = cands[eid]
+		lst.sort_custom(func(a, b): return a[0] < b[0] if a[0] != b[0] else a[1] < b[1])
+		if not exit_queues.has(eid):
+			exit_queues[eid] = []
+		for e in lst:
+			var q: Pedestrian = e[2]
+			if q.target_exit_id != eid:
+				q.target_exit_id = eid   # 从这个口出去,计数按真实出口
+			(exit_queues[eid] as Array).append(q)
+			q.is_queued = true
 
 # 2026-10-17 复刻虹桥默认开启:门宽数十米时 marker 2 m 半圆只覆盖门线
 # 中点,宽门两端永远无法入队(人挤在门口却队列恒空,即吸收停滞)。
@@ -859,6 +952,11 @@ func _scan_joins() -> void:
 var _door_wide_join: bool = OS.get_environment("STATION_DOOR_WIDE_JOIN") != "0"
 
 func _in_door_region(p: Pedestrian, m: Marker3D) -> bool:
+	# 2026-11-29 用户裁决:入队区 = 绿区向站厅内延伸 12 m + 门外 2 m(station_builder 存的
+	# exit_queue_rect);布局没给 zone/未开新口径时走下面的旧逻辑。
+	if m.has_meta("exit_queue_rect"):
+		var qr: Rect2 = m.get_meta("exit_queue_rect")
+		return qr.has_point(Vector2(p.global_position.x, p.global_position.z))
 	if m.has_meta("exit_zone_rect"):
 		var r: Rect2 = m.get_meta("exit_zone_rect")
 		# 2026-11-07 用户裁决:绿区是单向区,进入(含被挤过门线到外侧)即算排队,

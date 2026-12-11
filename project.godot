@@ -58,12 +58,11 @@ ZoomOut={
 [navigation]
 
 avoidance/thread_model/avoidance_use_multiple_threads=false
-baking/thread_model/baking_use_multiple_threads=false
 3d/default_cell_height=0.1
 
 [physics]
 
-3d/physics_engine="GodotPhysics"
+3d/physics_engine="Jolt Physics"
 
 [rendering]
 
